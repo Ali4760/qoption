@@ -24,6 +24,14 @@ export const assets = [
   { ...bitShares, symbol: 'BTS/USDT' },
   { symbol: 'FILUSDT', name: 'Filecoin', code: 'FIL', base: 5.25, color: '#0090ff' },
   { symbol: 'VETUSDT', name: 'VeChain', code: 'VET', base: 0.035, color: '#15bdff' },
+  { symbol: 'TONUSDT', name: 'Toncoin', code: 'TON', base: 1.6, color: '#0088cc' },
+  { symbol: 'SUIUSDT', name: 'Sui', code: 'SUI', base: 0.653, color: '#4ba2ff' },
+  { symbol: 'NEARUSDT', name: 'NEAR Protocol', code: 'NEAR', base: 2.95, color: '#00ec97' },
+  { symbol: 'APTUSDT', name: 'Aptos', code: 'APT', base: 0.376, color: '#5a6b82' },
+  { symbol: 'ARBUSDT', name: 'Arbitrum', code: 'ARB', base: 0.111, color: '#2d374b' },
+  { symbol: 'OPUSDT', name: 'Optimism', code: 'OP', base: 0.068, color: '#fe0420' },
+  { symbol: 'INJUSDT', name: 'Injective', code: 'INJ', base: 6.24, color: '#00a2ff' },
+  { symbol: 'AAVEUSDT', name: 'Aave', code: 'AAVE', base: 91.8, color: '#9391f7' },
   { symbol: 'BTGUSDT', name: 'Openverse Network', code: 'BTG', color: '#eba809', gatePair: 'BTG_USDT' },
 ] as const;
 
