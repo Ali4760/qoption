@@ -64,7 +64,7 @@ let lastClientActivity = 0;
 let lastClientActivityReport = -Infinity;
 let syncUnsub: (() => void) | undefined;
 let syncInitialized = false;
-let prevAdminSync = { tradesAt: 0, fundingAt: 0, clientsAt: 0, auditAt: 0, messagesAt: 0 };
+let prevAdminSync = { tradesAt: 0, fundingAt: 0, clientsAt: 0, auditAt: 0, messagesAt: 0, fundedInvitationUpdates: 0 };
 let prevUserUpdatedAt = 0;
 let prevUserDepositSettingsAt = 0;
 let silentRefreshQueued = false;
@@ -124,7 +124,7 @@ const stopSync = () => {
   clientActivityTimer = 0;
   lastClientActivityReport = -Infinity;
   syncInitialized = false;
-  prevAdminSync = { tradesAt: 0, fundingAt: 0, clientsAt: 0, auditAt: 0, messagesAt: 0 };
+  prevAdminSync = { tradesAt: 0, fundingAt: 0, clientsAt: 0, auditAt: 0, messagesAt: 0, fundedInvitationUpdates: 0 };
   prevUserUpdatedAt = 0;
   prevUserDepositSettingsAt = 0;
   adminCache.clear();
@@ -693,17 +693,19 @@ function startRealtimeSync() {
         clientsAt: Number(data.clientsAt || 0),
         auditAt: Number(data.auditAt || 0),
         messagesAt: Number(data.messagesAt || 0),
+        fundedInvitationUpdates: Number(data.fundedInvitationUpdates || 0),
       };
       if (!syncInitialized) {
-        prevAdminSync = next;
+        // The first snapshot can arrive after a dashboard request has already started.
+        prevAdminSync = { ...next, fundedInvitationUpdates: 0 };
         syncInitialized = true;
-        return;
       }
       const tradesChanged = next.tradesAt > prevAdminSync.tradesAt;
       const fundingChanged = next.fundingAt > prevAdminSync.fundingAt;
       const clientsChanged = next.clientsAt > prevAdminSync.clientsAt;
       const auditChanged = next.auditAt > prevAdminSync.auditAt;
       const messagesChanged = canChat() && next.messagesAt !== prevAdminSync.messagesAt;
+      const fundedInvitationsChanged = role('admin') && next.fundedInvitationUpdates > prevAdminSync.fundedInvitationUpdates;
       prevAdminSync = next;
 
       if (tradesChanged) invalidateAdminCache(['trades', 'overview']);
@@ -711,12 +713,13 @@ function startRealtimeSync() {
       if (clientsChanged) invalidateAdminCache(['clients', 'client', 'overview']);
       if (auditChanged) invalidateAdminCache(['audit']);
       if (messagesChanged) invalidateAdminCache(['clients', 'client']);
+      if (fundedInvitationsChanged) invalidateAdminCache(['overview']);
 
       if (fundingChanged && route !== 'overview') {
         void refreshAdminBadges();
       }
       const shouldRefreshCurrent =
-        (route === 'overview' && (tradesChanged || fundingChanged || clientsChanged)) ||
+        (route === 'overview' && (tradesChanged || fundingChanged || clientsChanged || fundedInvitationsChanged)) ||
         (route === 'trades' && tradesChanged) ||
         ((route === 'clients' || route === 'client') && clientsChanged) ||
         (messagesChanged && (route === 'clients' || (route === 'client' && clientSection() === 'messages'))) ||
@@ -864,8 +867,9 @@ type OverviewData = {
   withdrawals: number;
   invitationCode?: string;
   fundedInvitationCode?: string;
+  fundedInvitationVersion?: number;
 };
-type AdminPayload = { payload: unknown; rows: Row[]; next: string | null; clientRow?: Row; invitationRevision?: number };
+type AdminPayload = { payload: unknown; rows: Row[]; next: string | null; clientRow?: Row; invitationRevision?: number; fundedInvitationUpdates?: number };
 type ListBundle = { rows: Row[]; next: string | null };
 
 function clientSummaryHtml(data: ClientBundle['data']) {
@@ -907,7 +911,7 @@ const overviewCards = [
 
 const invitationCards = [
   { kind: 'standard', key: 'invitationCode', title: 'Client Invitation Code', copy: 'Copy code', description: 'Share this code with new clients to register under your management.' },
-  { kind: 'funded', key: 'fundedInvitationCode', title: '2000 Invitation Code', copy: 'Copy 2000 code', description: 'Share this reusable code to give each new client ₹2,000 at registration.' },
+  { kind: 'funded', key: 'fundedInvitationCode', title: '2000 Invitation Code', copy: 'Copy 2000 code', description: 'This code gives one new client ₹2,000 at registration. A new code appears here after each redemption.' },
 ] as const;
 
 function invitationCardHtml(card: typeof invitationCards[number], code: string) {
@@ -1168,9 +1172,10 @@ function buildAdminHtml(targetRoute: string, payload: unknown): string {
 async function fetchAdminPayload(targetRoute: string, current: List): Promise<AdminPayload> {
   if (targetRoute === 'overview') {
     const requestedRevision = invitationRevision;
+    const fundedInvitationUpdates = prevAdminSync.fundedInvitationUpdates;
     const values = await api.call<OverviewData>('admin.dashboard');
     setAdminBadges(values.deposits, values.withdrawals);
-    return { payload: values, rows: [], next: null, invitationRevision: requestedRevision };
+    return { payload: values, rows: [], next: null, invitationRevision: requestedRevision, fundedInvitationUpdates };
   }
   if (targetRoute === 'client') {
     const uid = clientId(), thread = clientSection() === 'messages';
@@ -1319,13 +1324,21 @@ function cacheAdminPayload(key: string, targetRoute: string, result: AdminPayloa
     if (current) {
       // A refresh can return an older snapshot or omit a code the server already confirmed.
       for (const { key: codeKey } of invitationCards) {
+        if (codeKey === 'fundedInvitationCode' && values.fundedInvitationVersion !== undefined) {
+          if (values.fundedInvitationVersion < (current.fundedInvitationVersion ?? 0)) {
+            values.fundedInvitationVersion = current.fundedInvitationVersion;
+            values.fundedInvitationCode = current.fundedInvitationCode;
+          }
+          continue;
+        }
         if (current[codeKey] && (result.invitationRevision !== invitationRevision || !values[codeKey])) {
           values[codeKey] = current[codeKey];
         }
       }
     }
   }
-  adminCache.set(key, { key, route: targetRoute, data: result.payload, rows: result.rows, next: result.next, ts: Date.now(), dirty: false });
+  const dirty = targetRoute === 'overview' && (result.fundedInvitationUpdates ?? 0) < prevAdminSync.fundedInvitationUpdates;
+  adminCache.set(key, { key, route: targetRoute, data: result.payload, rows: result.rows, next: result.next, ts: Date.now(), dirty });
 }
 
 async function silentRefreshCurrentRoute(button?: HTMLElement) {
@@ -2561,17 +2574,23 @@ root.addEventListener('submit', async event => {
         throw new Error('Update Firebase Functions to generate a 2000 Invitation Code.');
       }
       const session = authVersion;
-      const { code } = await api.call<{ code: string }>(op, { kind: card.kind, requestId: form.dataset.operationId ||= crypto.randomUUID() });
+      const { code, fundedInvitationVersion } = await api.call<{ code: string; fundedInvitationVersion?: number }>(op, {
+        kind: card.kind, requestId: form.dataset.operationId ||= crypto.randomUUID(),
+      });
       if (authVersion !== session || !access) return;
       if (funded && !shortFundedCodePattern.test(code) && !legacyFundedCodePattern.test(code)) {
         throw new Error('The server did not return a valid 2000 Invitation Code. Check the Firebase Functions deployment.');
       }
       invitationRevision++;
-      const cached = adminCache.get('overview');
-      if (cached) (cached.data as OverviewData)[card.key] = code;
+      const cached = adminCache.get('overview')?.data as OverviewData | undefined;
+      const superseded = funded && (fundedInvitationVersion ?? 0) < (cached?.fundedInvitationVersion ?? 0);
+      if (!superseded && cached) {
+        cached[card.key] = code;
+        if (funded) cached.fundedInvitationVersion = fundedInvitationVersion;
+      }
       invalidateAdminCache(['audit']);
       if (form.isConnected && panel().open) panel().close();
-      if (route === 'overview') updateInvitationCard(card.kind, code);
+      if (!superseded && route === 'overview') updateInvitationCard(card.kind, code);
       toast(card.title + ' generated.');
       return;
     }

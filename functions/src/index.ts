@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { FieldPath, FieldValue, getFirestore, type DocumentData, type DocumentSnapshot, type Query, type Transaction } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, getFirestore, type DocumentData, type DocumentReference, type DocumentSnapshot, type Query, type Transaction } from 'firebase-admin/firestore';
 import { defineBoolean, defineString } from 'firebase-functions/params';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
@@ -56,16 +56,21 @@ function generateInviteCode(length = invitationCodeLength) {
   const bytes = randomBytes(length);
   return Array.from(bytes, b => invitationCodeAlphabet[b % invitationCodeAlphabet.length]).join('');
 }
-async function reserveFundedInviteCode(tx: Transaction) {
+async function unusedFundedInviteCode(tx: Transaction, currentCode: string) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = shortFundedCodePrefix + generateInviteCode(invitationCodeLength - shortFundedCodePrefix.length);
     const reservation = db.collection('issuedFundedInvitationCodes').doc(code);
-    if ((await tx.get(reservation)).exists) continue;
-    // Keep the reservation after rotation so a replaced code can never be issued again.
-    tx.create(reservation, {});
-    return code;
+    if (code !== currentCode && !(await tx.get(reservation)).exists) return reservation;
   }
   fail('resource-exhausted', 'Could not generate a unique 2000 invitation code. Try again.');
+}
+function replaceFundedInviteCode(tx: Transaction, issuer: DocumentSnapshot, reservation: DocumentReference) {
+  const fundedInvitationVersion = Number(issuer.get('fundedInvitationVersion') ?? 0) + 1;
+  // Keep reservations after rotation so replaced codes cannot be issued again.
+  tx.create(reservation, {});
+  tx.update(issuer.ref, { fundedInvitationCode: reservation.id, fundedInvitationVersion });
+  tx.set(db.collection('meta').doc('liveSync'), { fundedInvitationUpdates: FieldValue.increment(1) }, { merge: true });
+  return { code: reservation.id, fundedInvitationVersion };
 }
 async function bumpSync(fields: Record<string, unknown>, userUids: string[] = []) {
   const now = Date.now();
@@ -162,16 +167,18 @@ async function upsertProfile(uid: string, email: string, nameParam?: string, inv
     ? normalizedInvite : undefined;
   const created = await db.runTransaction(async tx => {
     const [user, balance] = await Promise.all([tx.get(profile(uid)), tx.get(wallet(uid))]);
-    let invitedBy = '';
+    let invitation: { issuer: DocumentSnapshot; replacement: DocumentReference } | undefined;
     const now = Date.now();
     if (!user.exists && !balance.exists && fundedInvite) {
       const matches = await tx.get(db.collection('staff').where('fundedInvitationCode', '==', fundedInvite).limit(2));
-      const issuer = matches.docs[0]?.data();
-      if (matches.size !== 1 || issuer?.active !== true || !Array.isArray(issuer.roles) || !issuer.roles.includes('admin')) {
+      const issuer = matches.docs[0];
+      const staff = issuer?.data();
+      if (matches.size !== 1 || staff?.active !== true || !Array.isArray(staff.roles) || !staff.roles.includes('admin')) {
         fail('invalid-argument', 'This 2000 invitation code is invalid or has been replaced.');
       }
-      invitedBy = matches.docs[0].id;
+      invitation = { issuer, replacement: await unusedFundedInviteCode(tx, fundedInvite) };
     }
+    const invitedBy = invitation?.issuer.id ?? '';
     if (!user.exists) {
       const name = trimmedName || email.split('@')[0]?.slice(0, 40) || 'Trader';
       const clientNumber = await reserveClientNumbers(tx, 1);
@@ -203,6 +210,7 @@ async function upsertProfile(uid: string, email: string, nameParam?: string, inv
       tx.create(wallet(uid), { available: invitedBy ? invitationBonus : 0, held: 0 });
       if (invitedBy) ledger(tx, uid, 'invitation_bonus_' + uid, 'Invitation bonus', invitationBonus, 0, now, '2000 Invitation Code signup credit');
     }
+    if (invitation) replaceFundedInviteCode(tx, invitation.issuer, invitation.replacement);
     return !user.exists;
   });
   if (created) await bumpSync({ clientsAt: Date.now() }, [uid]);
@@ -243,10 +251,12 @@ function checkScope(user: Actor, client: DocumentData | undefined) {
   if (!client || (!user.allClients && client.assignedTo !== user.uid)) fail('permission-denied', 'This client is outside your staff scope.');
 }
 async function checkStaff(tx: Transaction, user: Actor, role: string) {
-  const current = (await tx.get(db.collection('staff').doc(user.uid))).data();
+  const staff = await tx.get(db.collection('staff').doc(user.uid));
+  const current = staff.data();
   if (!current?.active || !current.roles?.includes(role) || (current.allClients === true) !== user.allClients) {
     fail('permission-denied', 'Your staff access changed. Refresh and try again.');
   }
+  return staff;
 }
 
 async function mutate(user: Actor, data: Data, operation: string, parameters: unknown, apply: Mutation, prepare?: () => Promise<void>) {
@@ -809,6 +819,7 @@ async function adminOverview(user: Actor) {
     withdrawals: withdrawals.data().count,
     invitationCode: staffProfile.get('invitation_code') || '',
     fundedInvitationCode: staffAccount?.get('fundedInvitationCode') || '',
+    fundedInvitationVersion: staffAccount?.get('fundedInvitationVersion') ?? 0,
     recent: recent?.docs.map(doc => ({ ...doc.data(), id: doc.id })) ?? [],
     pending: pending?.docs.map(doc => ({ ...doc.data(), id: doc.id })) ?? []
   };
@@ -827,15 +838,16 @@ async function adminInviteRefresh(user: Actor, data: Data) {
   const funded = kind === 'funded';
   if (funded) requireRole(user, 'admin');
   const result = await mutate(user, data, 'admin.invite.refresh', [kind], async tx => {
-    await checkStaff(tx, user, funded ? 'admin' : user.staff[0]);
-    const code = funded ? await reserveFundedInviteCode(tx) : generateInviteCode();
-    if (funded) {
-      tx.update(db.collection('staff').doc(user.uid), { fundedInvitationCode: code });
-    } else {
-      tx.set(profile(user.uid), { invitation_code: code }, { merge: true });
+    const staff = await checkStaff(tx, user, funded ? 'admin' : user.staff[0]);
+    const replacement = funded
+      ? await unusedFundedInviteCode(tx, staff.get('fundedInvitationCode') || '')
+      : undefined;
+    const generated = replacement ? replaceFundedInviteCode(tx, staff, replacement) : { code: generateInviteCode() };
+    if (!funded) {
+      tx.set(profile(user.uid), { invitation_code: generated.code }, { merge: true });
     }
     audit(tx, user, user.uid, 'Invitation code refreshed', funded ? '2000 Invitation Code generated' : 'Client Invitation Code generated', Date.now());
-    return { code };
+    return generated;
   });
   await bumpSync({ auditAt: Date.now() });
   return result;

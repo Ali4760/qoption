@@ -62,16 +62,20 @@ async function checkInvitations(staff, trader, testClientUids) {
   await db.collection('staff').doc(staff.localId).update({ fundedInvitationCode: legacyCode });
   const legacyClient = await newClient();
   assert.deepEqual((await call(legacyClient, 'access', { inviteCode: legacyCode })).wallet, { available: 200000, held: 0 });
+  const afterLegacy = await call(staff, 'admin.dashboard');
+  assert.match(afterLegacy.fundedInvitationCode, /^0[A-HJ-NP-Z2-9]{7}$/);
+  const retryClient = await newClient();
+  await call(retryClient, 'access', { inviteCode: legacyCode }, 400);
 
   const { code: firstStandard } = await generate('standard');
   assert.match(firstStandard, /^[A-HJ-NP-Z2-9]{8}$/);
   const request = { kind: 'funded', requestId: randomUUID() };
   const funded = await call(staff, 'admin.invite.refresh', request);
   assert.match(funded.code, /^0[A-HJ-NP-Z2-9]{7}$/);
+  assert.notEqual(funded.code, afterLegacy.fundedInvitationCode);
   assert.deepEqual(await call(staff, 'admin.invite.refresh', request), funded);
   assert.equal((await call(staff, 'admin.dashboard')).invitationCode, firstStandard);
-  const retryClient = await newClient();
-  await call(retryClient, 'access', { inviteCode: legacyCode }, 400);
+  await call(retryClient, 'access', { inviteCode: afterLegacy.fundedInvitationCode }, 400);
 
   const { code: standard } = await generate('standard');
   assert.notEqual(standard, firstStandard);
@@ -80,29 +84,38 @@ async function checkInvitations(staff, trader, testClientUids) {
   assert.deepEqual((await call(regular, 'access', { inviteCode: standard })).wallet, { available: 0, held: 0 });
   assert.deepEqual((await call(trader, 'access', { inviteCode: funded.code })).wallet, { available: 0, held: 0 });
 
-  const bonusClient = await newClient();
+  const liveSync = db.collection('meta').doc('liveSync');
+  const updates = (await liveSync.get()).get('fundedInvitationUpdates');
+  const candidates = await Promise.all([newClient(), newClient()]);
   const registration = { inviteCode: '  ' + funded.code.toLowerCase() + '  ', amount: 1 };
-  const attempts = await Promise.all([call(bonusClient, 'access', registration), call(bonusClient, 'access', registration)]);
-  for (const result of attempts) {
-    assert.deepEqual(result.wallet, { available: 200000, held: 0 });
-    assert.equal(result.profile.assignedTo, staff.localId);
-    assert.equal(result.profile.invitation_code, '2000 Invitation Code');
-  }
+  const attempts = await Promise.allSettled(candidates.map(client => call(client, 'access', registration)));
+  const winner = attempts.findIndex(attempt => attempt.status === 'fulfilled');
+  assert.notEqual(winner, -1, 'One new client can claim the invitation');
+  const rejected = attempts[1 - winner];
+  assert.equal(rejected.status, 'rejected', 'Only one new client can claim the invitation');
+  assert.match(rejected.reason.message, /This 2000 invitation code is invalid or has been replaced/);
+  const bonusClient = candidates[winner];
+  const { value: result } = attempts[winner];
+  assert.deepEqual(result.wallet, { available: 200000, held: 0 });
+  assert.equal(result.profile.assignedTo, staff.localId);
+  assert.equal(result.profile.invitation_code, '2000 Invitation Code');
+  assert.equal((await db.collection('wallets').doc(candidates[1 - winner].localId).get()).exists, false);
+
+  assert.deepEqual((await call(bonusClient, 'access', registration)).wallet, { available: 200000, held: 0 });
   const { rows } = await call(bonusClient, 'list', { list: 'ledger' });
   assert.deepEqual(rows.map(row => [row.kind, row.availableDelta]), [['Invitation bonus', 200000]]);
-  const secondBonusClient = await newClient();
-  assert.deepEqual((await call(secondBonusClient, 'access', { inviteCode: funded.code })).wallet, { available: 200000, held: 0 });
-  assert.equal((await call(staff, 'admin.dashboard')).fundedInvitationCode, funded.code);
-
-  const { code: replacement } = await generate('funded');
-  assert.notEqual(replacement, funded.code);
+  await call(retryClient, 'access', { inviteCode: funded.code }, 400);
   const dashboard = await call(staff, 'admin.dashboard');
   assert.equal(dashboard.invitationCode, standard);
-  assert.equal(dashboard.fundedInvitationCode, replacement);
-  await call(retryClient, 'access', { inviteCode: funded.code }, 400);
-  const currentCode = { inviteCode: replacement };
+  assert.match(dashboard.fundedInvitationCode, /^0[A-HJ-NP-Z2-9]{7}$/);
+  assert.notEqual(dashboard.fundedInvitationCode, funded.code);
+  assert.equal(dashboard.fundedInvitationVersion, funded.fundedInvitationVersion + 1);
+  assert.equal((await liveSync.get()).get('fundedInvitationUpdates'), updates + 1);
+
+  const currentCode = { inviteCode: dashboard.fundedInvitationCode };
   assert.deepEqual((await call(retryClient, 'access', currentCode)).wallet, { available: 200000, held: 0 });
   assert.deepEqual((await call(bonusClient, 'access', currentCode)).wallet, { available: 200000, held: 0 });
+  await call(candidates[1 - winner], 'access', currentCode, 400);
 }
 
 async function checkClientReport(staff, trader, testClientUids) {
