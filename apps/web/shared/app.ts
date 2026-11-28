@@ -264,7 +264,6 @@ function showAuth(notice = '') {
   stop();
   if (!admin) {
     root.innerHTML = userLogin({ registration, signedIn: !!person, remember: rememberPreference(true), showQuickStart: emulator, notice }) + dialogShell;
-    void attachLoginChart();
     return;
   }
   const heading = admin ? 'Admin sign-in' : registration ? 'Create your trading account' : 'Sign in';
@@ -281,20 +280,6 @@ function showAuth(notice = '') {
     (person ? '<button class="button secondary compact" data-action="signout">Sign out</button>' : '') +
     (emulator && !person ? '<button class="button secondary" data-action="quick-start">Open trading workspace</button>' : '') +
     '</div><p id="auth-notice" class="form-status" role="status"></p>' + dialogShell + '</section></div>';
-}
-async function attachLoginChart() {
-  const canvas = root.querySelector<HTMLCanvasElement>('#login-chart');
-  const status = root.querySelector<HTMLElement>('#login-chart-status');
-  if (!canvas || !status) return;
-  try {
-    const { mountChart } = await import('./canvas-chart');
-    if (!canvas.isConnected) return;
-    chart = mountChart(canvas, status, () => {});
-    chart.load(assets[0], '5m', false);
-    status.textContent = 'Live chart';
-  } catch {
-    if (status.isConnected) status.textContent = 'Chart unavailable';
-  }
 }
 function authNotice(message: string) {
   const node = root.querySelector('#auth-notice');
@@ -2814,6 +2799,5 @@ window.addEventListener('pageshow', event => {
     return;
   }
   if (access) void render();
-  else void attachLoginChart();
 });
 void start();
