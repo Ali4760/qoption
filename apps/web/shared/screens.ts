@@ -91,7 +91,7 @@ export function walletForms(balance: Wallet, withdrawalEnabled: boolean) {
     '<div class="metric"><small>Balance on hold</small><strong>' + credits(balance.held) + '</strong></div></div><div class="two-panels">' + forms.join('') + '</div>';
 }
 
-export function messageThread(rows: Row[], uid = '') {
+export function messageThread(rows: Row[], uid = '', canDelete = false) {
   if (!rows.length) return blank('No messages yet', 'Start a conversation below.');
   return '<div class="messages">' + [...rows].reverse().map(row => {
     const fromSupport = row.sender === 'Support';
@@ -99,13 +99,16 @@ export function messageThread(rows: Row[], uid = '') {
     const sender = uid && row.sender === 'You' ? 'Client' : row.sender;
     const text = row.id === 'demo-welcome' && fromSupport && row.message === 'Welcome to your demo workspace. Contact us here if you need help exploring it.'
       ? 'Welcome to your trading workspace. Contact us here if you need support.' : row.message;
-    return '<div class="message' + side + '"><small>' + esc(sender) + ' · ' + dateTime(row.createdAt) +
-      '</small><p>' + esc(text) + '</p></div>';
+    const deleteBtn = uid && canDelete && row.id && row.id !== 'demo-welcome'
+      ? '<button type="button" class="message-delete-btn" data-action="delete-message" data-id="' + esc(row.id) + '" data-uid="' + esc(uid) + '" title="Delete message" aria-label="Delete message">' + adminActionIcons.trash + '</button>'
+      : '';
+    return '<div class="message' + side + '"><div class="message-head"><small>' + esc(sender) + ' · ' + dateTime(row.createdAt) +
+      '</small>' + deleteBtn + '</div><p>' + esc(text) + '</p></div>';
   }).join('') + '</div>';
 }
 
-export function messages(rows: Row[], uid = '') {
-  return '<div id="client-message-thread" role="log" aria-label="Support conversation">' + messageThread(rows, uid) + '</div>' +
+export function messages(rows: Row[], uid = '', canDelete = false) {
+  return '<div id="client-message-thread" role="log" aria-label="Support conversation">' + messageThread(rows, uid, canDelete) + '</div>' +
     '<div class="panel-body"><form class="stack" data-form="' + (uid ? 'admin.message.send' : 'message.send') + '">' +
     (uid ? '<input type="hidden" name="uid" value="' + esc(uid) + '">' : '') +
     '<label>Message<textarea name="message" maxlength="1000" required></textarea></label><div><button class="button">Send message</button></div>' + formStatus() + '</form></div>';

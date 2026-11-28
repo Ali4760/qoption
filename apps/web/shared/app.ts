@@ -935,7 +935,7 @@ function clientActivityBodyHtml(uid: string, data: ClientBundle['data'], page: P
     '<button type="button" class="button secondary compact" data-action="client-tab" data-id="activity" aria-pressed="' + String(!thread) + '">Activity</button>' +
     (canChat() ? '<button type="button" class="button secondary compact" data-action="client-tab" data-id="messages" aria-pressed="' +
       String(thread) + '">Messages</button>' : '') + '</div>' +
-    (thread ? messages(page.rows, uid) : data.wallet ? ledgerRows(page.rows) : table(['Sender', 'Message', 'Date'],
+    (thread ? messages(page.rows, uid, role('admin')) : data.wallet ? ledgerRows(page.rows) : table(['Sender', 'Message', 'Date'],
       page.rows.map(row => [esc(row.sender), esc(row.message), dateTime(row.createdAt)]), 'No client messages')) +
     '<div id="client-activity-pager">' + navigation() + '</div>';
 }
@@ -1350,7 +1350,7 @@ function patchAdminDom(targetRoute: string, payload: unknown): boolean {
     const thread = activityBody.querySelector<HTMLElement>('#client-message-thread');
     const pagerHost = activityBody.querySelector<HTMLElement>('#client-activity-pager');
     if (clientSection() === 'messages' && thread && pagerHost) {
-      const threadHtml = messageThread(bundle.page.rows, clientId());
+      const threadHtml = messageThread(bundle.page.rows, clientId(), role('admin'));
       if (thread.innerHTML !== threadHtml) thread.innerHTML = threadHtml;
       const pagerHtml = navigation();
       if (pagerHost.innerHTML !== pagerHtml) pagerHost.innerHTML = pagerHtml;
@@ -2486,6 +2486,21 @@ root.addEventListener('click', async event => {
         invalidateAdminCache(['audit']);
         toast('Notification removed.');
         if (uid) void loadClientNotifications(uid);
+        break;
+      }
+      case 'delete-message': {
+        const deleteBtn = target as HTMLButtonElement;
+        if (deleteBtn.disabled) break;
+        const uid = target.dataset.uid || clientId();
+        deleteBtn.disabled = true;
+        try {
+          await api.call('admin.message.delete', { id, uid, requestId: crypto.randomUUID() });
+          invalidateAdminCache(['clients', 'client', 'audit']);
+          toast('Message deleted.');
+          await silentRefreshCurrentRoute();
+        } finally {
+          deleteBtn.disabled = false;
+        }
         break;
       }
       case 'client-chat':

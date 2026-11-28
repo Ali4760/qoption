@@ -785,6 +785,41 @@ async function readSupportMessage(user: Actor, data: Data) {
   return { read };
 }
 
+async function adminMessageDelete(user: Actor, data: Data) {
+  requireRole(user, 'admin');
+  const id = identifier(data.id);
+  let targetUid = '';
+  const result = await mutate(user, data, 'admin.message.delete', [id], async tx => {
+    await checkStaff(tx, user, 'admin');
+    const ref = db.collection('messages').doc(id);
+    const notifRef = db.collection('notifications').doc('msg_' + id);
+    const [msgDoc, notifDoc] = await Promise.all([tx.get(ref), tx.get(notifRef)]);
+    if (!msgDoc.exists) fail('not-found', 'Message not found.');
+    targetUid = String(msgDoc.get('uid') || '');
+    const clientRef = profile(targetUid);
+    const clientDoc = await tx.get(clientRef);
+    const client = clientDoc.data();
+    checkScope(user, client);
+
+    const isLatestMarker = client?.latestSupportMessageId === id;
+    const recentSnap = isLatestMarker
+      ? await tx.get(own('messages', targetUid).orderBy('createdAt', 'desc').orderBy(FieldPath.documentId(), 'desc').limit(20))
+      : null;
+
+    tx.delete(ref);
+    if (notifDoc.exists) tx.delete(notifRef);
+    if (isLatestMarker && recentSnap) {
+      const prevClientMsg = recentSnap.docs.find(doc => doc.id !== id && doc.get('sender') === 'You');
+      tx.update(clientRef, { latestSupportMessageId: prevClientMsg ? prevClientMsg.id : FieldValue.delete() });
+    }
+    const preview = String(msgDoc.get('message') || '').trim().slice(0, 80);
+    audit(tx, user, targetUid, 'Message deleted', `Deleted message (${String(msgDoc.get('sender') || 'Support')}): ${preview}`, Date.now());
+    return { id, deleted: true };
+  });
+  await bumpSync({ messagesAt: FieldValue.increment(1), auditAt: Date.now() }, targetUid ? [targetUid] : []);
+  return result;
+}
+
 async function updateProfile(user: Actor, data: Data) {
   const rawName = typeof data.name === 'string' ? data.name.trim() : '';
   const rawPass = typeof data.password === 'string' ? data.password.trim() : '';
@@ -1526,6 +1561,7 @@ export const workspace = onCall({ region, enforceAppCheck: local ? false : requi
     case 'admin.client.restrict': return adminUpdate(user, data, false);
     case 'admin.client.adjust': return adminUpdate(user, data, true);
     case 'admin.message.send': return message(user, data, true);
+    case 'admin.message.delete': return adminMessageDelete(user, data);
     default: fail('not-found', 'This operation is unavailable.');
   }
 });

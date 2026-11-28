@@ -637,14 +637,55 @@
   border-radius: 13px 13px 4px 13px;
 }
 
+.admin-shell .message-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
 .admin-shell .message small {
   color: #9cb9d8;
   display: block;
-  margin-bottom: 4px;
+  margin-bottom: 0;
   font-size: .79rem;
 }
 
 .admin-shell .message-support small { color: #9acabb; }
+
+.admin-shell .message-delete-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #9cb9d8;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.admin-shell .message-delete-btn:hover {
+  color: #ff808e;
+  background: rgba(255, 102, 120, 0.14);
+  border-color: rgba(255, 102, 120, 0.32);
+  opacity: 1;
+}
+
+.admin-shell .message-delete-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.admin-shell .message-delete-btn svg {
+  width: 13px;
+  height: 13px;
+}
 .admin-shell .message p { margin: 0; white-space: pre-wrap; }
 
 /* ─── Dialog ─────────────────────────────────────────────── */
