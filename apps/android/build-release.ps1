@@ -4,6 +4,10 @@ $signing = Join-Path $appRoot '.local'
 $store = Join-Path $signing 'qoption-release.p12'
 $passwordFile = Join-Path $signing 'qoption-release.password'
 $output = Join-Path $appRoot 'output'
+$googleServices = Join-Path $appRoot 'app\google-services.json'
+if (!(Test-Path $googleServices)) {
+    throw 'Missing apps/android/app/google-services.json. Download it from Firebase Console (or copy google-services.json.example).'
+}
 $sdk = $env:ANDROID_HOME
 if (!$sdk) { $sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
 if (!(Test-Path (Join-Path $sdk 'platforms\android-36'))) {

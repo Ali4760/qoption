@@ -13,6 +13,7 @@ gha-creds-*.json
 /apps/android/.gradle/
 /apps/android/.local/
 /apps/android/**/build/
+/apps/android/app/google-services.json
 /apps/android/local.properties
 /apps/android/output/
 *-debug.log

@@ -1,13 +1,13 @@
 {
   "project_info": {
-    "project_number": "57839421954",
+    "project_number": "YOUR_FIREBASE_PROJECT_NUMBER",
     "project_id": "qoption-6c226",
     "storage_bucket": "qoption-6c226.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:57839421954:android:95943500817f25abd6351b",
+        "mobilesdk_app_id": "YOUR_FIREBASE_ANDROID_APP_ID",
         "android_client_info": {
           "package_name": "com.qoption.app"
         }
@@ -15,7 +15,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyATTPSGhdJLrD6ylGMRT9JS-JX5w2UXXyc"
+          "current_key": "REPLACE_WITH_FIREBASE_ANDROID_API_KEY"
         }
       ],
       "services": {
