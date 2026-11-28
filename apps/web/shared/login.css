@@ -99,4 +99,5 @@ button[data-sign-in-state="granted"] { opacity: 1; }
 }
 .login-alternate { margin-top: 15px; }
 .login-quick-start { margin-top: 14px; }
+.login-download-app { width: 100%; min-height: 46px; margin-top: 14px; }
 .login-card #auth-notice:not(:empty) { margin-top: 9px; }

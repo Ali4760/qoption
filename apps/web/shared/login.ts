@@ -1,6 +1,8 @@
 import { brand } from './screens';
 import { esc, formStatus } from './view';
 
+const androidDownloadUrl = 'https://github.com/Ali4760/qoption/releases/download/android-1.8.61.5487/Qoption.apk';
+
 type LoginOptions = {
   registration: boolean;
   signedIn: boolean;
@@ -33,6 +35,6 @@ export function userLogin({ registration, signedIn, remember, showQuickStart, no
 
   return '<main class="login-page"><section class="login-card" aria-labelledby="login-title">' +
     '<div class="login-brand">' + brand + '</div><header class="login-heading"><h1 id="login-title">' + title + '</h1></header>' +
-    status + form + alternate + quickStartLink + '<p id="auth-notice" class="form-status" role="status"></p>' +
+    status + form + alternate + quickStartLink + '<a class="button secondary login-download-app" href="' + androidDownloadUrl + '">Download app</a><p id="auth-notice" class="form-status" role="status"></p>' +
     '</section></main>';
 }

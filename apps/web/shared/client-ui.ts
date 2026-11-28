@@ -1034,6 +1034,7 @@ export function buildProfileTabHtml(home: Home) {
           <input type="password" id="profEditPin" name="withdrawalPin" class="replica-input" minlength="4" maxlength="12" autocomplete="new-password" placeholder="New PIN">
         </div>
         <button type="submit" class="replica-primary-btn">UPDATE PROFILE</button>
+        <a class="replica-support-btn profile-download-app" href="https://github.com/Ali4760/qoption/releases/download/android-1.8.61.5487/Qoption.apk">DOWNLOAD APP</a>
       </form>
     </div>
   </div>`;
