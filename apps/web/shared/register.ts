@@ -1,8 +1,9 @@
 import { createUserWithEmailAndPassword, updateProfile, type User } from 'firebase/auth';
 import { connect } from './firebase';
-import { watchAndroidRelease } from './android';
+import { isAndroidApp, watchAndroidRelease } from './android';
 
 watchAndroidRelease();
+if (isAndroidApp) document.querySelector('.register-download-app')?.remove();
 
 const form = document.querySelector<HTMLFormElement>('#registerForm')!;
 const fields = form.querySelector<HTMLFieldSetElement>('.register-fields')!;

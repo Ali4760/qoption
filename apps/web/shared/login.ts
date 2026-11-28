@@ -1,3 +1,4 @@
+import { isAndroidApp } from './android';
 import { brand } from './screens';
 import { esc, formStatus } from './view';
 
@@ -33,8 +34,12 @@ export function userLogin({ registration, signedIn, remember, showQuickStart, no
   const quickStartLink = showQuickStart && !signedIn
     ? '<button class="button secondary login-quick-start" data-action="quick-start" type="button">Open trading workspace</button>' : '';
 
+  const downloadLink = !isAndroidApp
+    ? '<a class="button secondary login-download-app" href="' + androidDownloadUrl + '">Download app</a>'
+    : '';
+
   return '<main class="login-page"><section class="login-card" aria-labelledby="login-title">' +
     '<div class="login-brand">' + brand + '</div><header class="login-heading"><h1 id="login-title">' + title + '</h1></header>' +
-    status + form + alternate + quickStartLink + '<a class="button secondary login-download-app" href="' + androidDownloadUrl + '">Download app</a><p id="auth-notice" class="form-status" role="status"></p>' +
+    status + form + alternate + quickStartLink + downloadLink + '<p id="auth-notice" class="form-status" role="status"></p>' +
     '</section></main>';
 }

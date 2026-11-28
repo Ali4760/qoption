@@ -392,9 +392,6 @@ export function buildClientShellHtml(home: Home, state: ClientState) {
           ${item.icon} <span>${esc(item.label)}</span>
         </button>
       `).join('')}
-      <button type="button" class="mobile-nav-item logout-nav" data-action="signout">
-        ${clientIcons.logout} <span>Logout</span>
-      </button>
     </aside>
 
     <div id="notifOverlay" role="region" aria-label="Notifications">
@@ -427,9 +424,6 @@ export function buildClientShellHtml(home: Home, state: ClientState) {
           ${item.icon}
         </button>
       `).join('')}
-      <button type="button" class="menu-icon logout-ico" data-action="signout" title="Logout">
-        ${clientIcons.logout}
-      </button>
     </nav>
 
     <main class="main-stage">
@@ -955,7 +949,7 @@ export function buildTradeHistoryHtml(home: Home, state: ClientState) {
             <tr>
               <td data-label="Date">${esc(dateTime(tr.createdAt))}</td>
               <td data-label="Trade ID">${esc(shortId)}</td>
-              <td data-label="Asset">${renderTradePair(String(tr.symbol || ''), 16)}</td>
+              <td data-label="Asset">${esc(formatPair(String(tr.symbol || '')))}</td>
               <td data-label="Dir">${dir}</td>
               <td data-label="Amount">${esc(fmtMoney(tr.stake, home))}</td>
               <td data-label="Start Price">${esc(Number(tr.entry || 0).toFixed(4))}</td>
@@ -1075,7 +1069,6 @@ export function buildProfileTabHtml(home: Home) {
       </div>
     </div>
 
-    ${isAndroidApp ? '<div class="wallet-box-card"><h5 class="wallet-box-title">Notifications</h5><button type="button" class="button secondary" data-action="android-notification-settings">Android notification settings</button></div>' : ''}
     <div class="wallet-box-card">
       <h5 class="wallet-box-title">Security Settings</h5>
       <form data-form="profile.update">
@@ -1092,7 +1085,8 @@ export function buildProfileTabHtml(home: Home) {
           <input type="password" id="profEditPin" name="withdrawalPin" class="replica-input" minlength="4" maxlength="12" autocomplete="new-password" placeholder="New PIN">
         </div>
         <button type="submit" class="replica-primary-btn">UPDATE PROFILE</button>
-        <a class="replica-support-btn profile-download-app" href="https://github.com/Ali4760/qoption/releases/download/android-1.8.61.5487/Qoption.apk">DOWNLOAD APP</a>
+        <button type="button" class="replica-logout-btn" data-action="signout">${clientIcons.logout} LOGOUT</button>
+        ${!isAndroidApp ? '<a class="replica-support-btn profile-download-app" href="https://github.com/Ali4760/qoption/releases/download/android-1.8.61.5487/Qoption.apk">DOWNLOAD APP</a>' : ''}
       </form>
     </div>
   </div>`;
