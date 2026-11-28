@@ -269,7 +269,7 @@ async function main() {
     const [matchingDeposits, matchingWithdrawals, matchingTrades, matchingAudit] = await Promise.all([
       call(staff, 'admin.funding', { kind: 'deposit', status: 'approved', search: '123456789012' }),
       call(staff, 'admin.funding', { kind: 'withdrawal', status: 'cancelled', search: email.toUpperCase() }),
-      call(staff, 'admin.trades', { search: 'BTC/USDT' }),
+      call(staff, 'admin.trades', { search: 'BTC/USD' }),
       call(staff, 'admin.audit', { search: 'Verified test request' }),
     ]);
     assert.ok(matchingDeposits.rows.some(row => row.id === deposit.id));
@@ -378,6 +378,20 @@ async function main() {
     assert.equal(unfrozen.profile.frozenAmount, 0);
     const unfrozenWithdrawal = await withdraw(100);
     await call(trader, 'funding.cancel', { id: unfrozenWithdrawal.id, requestId: randomUUID() });
+
+    await call(staff, 'admin.client.adjust', { uid: adminCreated.uid, amount: 4000, reason: 'Fund pair identity tests', requestId: randomUUID() });
+    for (const [symbol, label] of [['BTCUSDT', 'BTC/USD'], ['BTC/USDT', 'BTC/USDT'], ['BTSUSDT', 'BTS/USD'], ['BTS/USDT', 'BTS/USDT']]) {
+      const trade = await call(adminCreatedClient, 'trade.place', { ...tradeInput, symbol, requestId: randomUUID() });
+      assert.equal(trade.symbol, symbol);
+      const ref = db.collection('trades').doc(trade.id);
+      assert.equal((await ref.get()).get('symbol'), symbol);
+      await ref.update({ dueAt: Date.now() - 1000 });
+      assert.equal((await call(adminCreatedClient, 'home')).wallet.held, 0);
+      const notification = await db.collection('notifications').doc('trade_' + trade.id).get();
+      assert.ok(notification.get('message').includes('on ' + label + '.'));
+      const matches = (await call(staff, 'admin.trades', { search: label })).rows.filter(row => row.uid === adminCreated.uid);
+      assert.deepEqual(matches.map(row => row.symbol), [symbol]);
+    }
 
     console.log('Firebase integration passed: invitation bonuses, zero opening balances, account separation, rules, client activity, trades, funding references, deposit settings, support chat, notifications, wallet freezes, and pagination.');
   } finally {

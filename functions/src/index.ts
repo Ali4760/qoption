@@ -6,7 +6,7 @@ import { defineBoolean, defineString } from 'firebase-functions/params';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import type { ClientReport, ClientReportPeriod } from './client-report';
-import { demoPrice, durations, findAsset, isGateAsset, profitForDuration, profitPercent } from './market';
+import { binanceSymbol, demoPrice, durations, findAsset, formatPair, isGateAsset, profitForDuration, profitPercent } from './market';
 import { gateFeedVersion, gateTradePrice } from './gate-market';
 import { invitationCodeAlphabet, invitationCodeLength, legacyFundedCodePrefix, shortFundedCodePattern, shortFundedCodePrefix } from './invitation-codes';
 import { walletFreeze } from './wallet-freeze';
@@ -304,7 +304,7 @@ async function placeTrade(user: Actor, data: Data) {
   let now = Date.now();
   const pct = profitForDuration(duration);
   const usesGate = isGateAsset(asset);
-  const clientPrice = typeof data.price === 'number' && Number.isFinite(data.price) && data.price > 0 ? data.price : 0;
+  const clientPrice = binanceSymbol(asset) && typeof data.price === 'number' && Number.isFinite(data.price) && data.price > 0 ? data.price : 0;
   const feedVersion = usesGate ? gateFeedVersion : clientPrice > 0 ? 2 : 1;
   let gateEntry: number | null = null;
   const prepare = usesGate ? async () => {
@@ -340,7 +340,8 @@ async function settle(id: string, now: number): Promise<string | null> {
   if (preSnap.feedVersion === gateFeedVersion && market && isGateAsset(market)) {
     liveExit = await gateTradePrice(market, { from: preSnap.createdAt, to: preSnap.dueAt }).catch(() => null);
   } else if (preSnap.feedVersion === 2 && typeof preSnap.symbol === 'string') {
-    liveExit = await liveAssetPrice(preSnap.symbol);
+    const symbol = market ? binanceSymbol(market) : preSnap.symbol;
+    if (symbol) liveExit = await liveAssetPrice(symbol);
   }
   let settledUid: string | null = null;
   await db.runTransaction(async tx => {
@@ -380,7 +381,7 @@ async function settle(id: string, now: number): Promise<string | null> {
     changeFunds(tx, trade.uid, balance, payout, -trade.stake);
     tx.update(ref, { status: 'settled', outcome, exit, payout, pnl, settledAt: now });
     ledger(tx, trade.uid, 'trade_result_' + id, 'Trade ' + outcome, payout, -trade.stake, now, (asset?.code || trade.symbol) + ' trade');
-    const pairLabel = (asset?.code || String(trade.symbol || '').replace(/USDT$/, '')) + (usesGate ? '/USDT' : '/USD');
+    const pairLabel = formatPair(String(trade.symbol ?? ''));
     const amtText = '₹' + (Math.abs(outcome === 'win' ? pnl : trade.stake) / 100).toFixed(2);
     const notifMsg = outcome === 'win'
       ? `Trade successful on ${pairLabel}. Profit: ${amtText}.`
@@ -661,8 +662,11 @@ async function adminListPage(
   const fields = ['id', 'uid', 'clientName', 'clientEmail', ...additionalFields];
   return page(query, data, [...scope, search], 'createdAt', false, 25, async rows =>
     (await enrich(rows)).filter(row => fields.some(field => {
-      const value = String(row[field] ?? '').toLowerCase();
-      return value.includes(field === 'symbol' ? search.replace('/', '') : search);
+      const value = String(row[field] ?? '');
+      if (field !== 'symbol') return value.toLowerCase().includes(search);
+      const pair = formatPair(value).toLowerCase().replace('/', '');
+      const term = search.replace('/', '');
+      return /^[a-z0-9]+\/?usdt?$/.test(search) ? pair === term : pair.includes(term);
     })),
   );
 }

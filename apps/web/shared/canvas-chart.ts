@@ -1,4 +1,4 @@
-import { demoHistory, demoPrice, isGateAsset, type Asset, type DemoAsset, type Point } from '../../../functions/src/market';
+import { binanceSymbol, demoHistory, demoPrice, isGateAsset, type Asset, type DemoAsset, type Point } from '../../../functions/src/market';
 import { gateCandles } from '../../../functions/src/gate-market';
 
 export type ChartMode = 'line' | 'candles' | 'combined';
@@ -266,8 +266,9 @@ export function mountChart(
       void refresh();
       return;
     }
-    if (!live) {
-      startSimulated(asset, interval, id, clockOffset, 'Live market data');
+    const symbol = binanceSymbol(asset);
+    if (!live || !symbol) {
+      startSimulated(asset, interval, id, clockOffset, 'Simulated market data');
       return;
     }
     const market = async () => {
@@ -275,7 +276,7 @@ export function mountChart(
       pending = new AbortController();
       status.textContent = retries ? 'Reconnecting to market…' : 'Connecting to market data';
       try {
-        const query = new URLSearchParams({ symbol: asset.symbol, interval: frame, limit: '180' });
+        const query = new URLSearchParams({ symbol, interval: frame, limit: '180' });
         const response = await fetch('https://data-api.binance.vision/api/v3/klines?' + query, { signal: AbortSignal.any([pending.signal, AbortSignal.timeout(9000)]) });
         if (!response.ok) throw new Error('Market request failed');
         const rows = await response.json() as [number, string, string, string, string, string][];
@@ -284,8 +285,7 @@ export function mountChart(
         if (generation !== id) return;
         if (!history.length) throw new Error('Empty market history');
         points = history; status.textContent = 'Live market data'; onPrice(history.at(-1)!.price); paint();
-        const symbol = asset.symbol.toLowerCase();
-        const active = new WebSocket('wss://data-stream.binance.vision/ws/' + symbol + '@kline_' + frame);
+        const active = new WebSocket('wss://data-stream.binance.vision/ws/' + symbol.toLowerCase() + '@kline_' + frame);
         socket = active;
         active.addEventListener('message', event => {
           if (id !== generation) return;
@@ -304,7 +304,7 @@ export function mountChart(
       } catch {
         // Fallback smoothly to deterministic market feed if external provider is unavailable or offline.
         if (generation === id && !points.length) {
-          startSimulated(asset, interval, id, clockOffset, 'Live market data');
+          startSimulated(asset, interval, id, clockOffset, 'Simulated market data');
         } else {
           retry();
         }

@@ -5,7 +5,7 @@ import './admin.css';
 import './client-replica.css';
 import { createUserWithEmailAndPassword, getMultiFactorResolver, multiFactor, onAuthStateChanged, sendEmailVerification, sendPasswordResetEmail,
   signInWithEmailAndPassword, signOut, TotpMultiFactorGenerator, type MultiFactorError, type MultiFactorResolver, type TotpSecret, type User } from 'firebase/auth';
-import { assets, demoPrice, findAsset, isGateAsset, profitForDuration, type Asset } from '../../../functions/src/market';
+import { assets, binanceSymbol, demoPrice, findAsset, formatPair, isGateAsset, profitForDuration, type Asset } from '../../../functions/src/market';
 import { gateTicker } from '../../../functions/src/gate-market';
 import type { ClientReport } from '../../../functions/src/client-report';
 import { legacyFundedCodePattern, shortFundedCodePattern } from '../../../functions/src/invitation-codes';
@@ -23,7 +23,7 @@ import { actionButton, amountField, credits, dateTime, errorMessage, esc, formSt
 import {
   buildClientShellHtml, buildLeaderboardHtml, buildProfileTabHtml, buildTradeHistoryHtml, buildTransactionHistoryHtml, buildWalletTabHtml,
   clientChartPresentation, clientIcons, clientWithdrawalRestriction, createLeaderboardData, curSym, downloadCsv, durationChoices, filterTrades, filterTransactions,
-  fmtMoney, fmtSignedMoney, formatDurationLabel, formatPair, isNotifUnread, renderAssetDropdownAndGrid, renderBankFieldsHtml,
+  fmtMoney, fmtSignedMoney, formatDurationLabel, isNotifUnread, renderAssetDropdownAndGrid, renderBankFieldsHtml,
   renderAssetsBalance, renderDepositPaymentHtml, renderNotificationsOverlayList, renderOrderBookHtml, renderRealAccountBalance, renderReputationValue, renderTxnDetailHtml,
   renderTradeAssetSelector,
   updateNotifBanners, validateBankDetails, type ClientState,
@@ -361,8 +361,12 @@ async function fetchLiveMarketQuotes() {
   if (admin || !access) return;
   const session = authVersion;
   const gate = assets.find(isGateAsset);
-  const syms = assets.filter(asset => !isGateAsset(asset)).map(asset => asset.symbol);
-  const url = 'https://data-api.binance.vision/api/v3/ticker/24hr?symbols=' + encodeURIComponent(JSON.stringify(syms));
+  const binanceAssets = assets.flatMap(asset => {
+    const symbol = binanceSymbol(asset);
+    return symbol ? [{ asset, symbol }] : [];
+  });
+  const symbols = new Set(binanceAssets.map(market => market.symbol));
+  const url = 'https://data-api.binance.vision/api/v3/ticker/24hr?symbols=' + encodeURIComponent(JSON.stringify([...symbols]));
   const [binanceQuotes, gateQuote] = await Promise.allSettled([
     fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(6000) }).then(async response =>
       response.ok ? await response.json() as { symbol: string; lastPrice: string; priceChangePercent: string }[] : [],
@@ -371,10 +375,12 @@ async function fetchLiveMarketQuotes() {
   ]);
   if (!access || session !== authVersion) return;
   if (binanceQuotes.status === 'fulfilled') {
-    for (const r of binanceQuotes.value) {
-      const price = Number(r.lastPrice), change = Number(r.priceChangePercent);
+    const quotes = new Map(binanceQuotes.value.map(row => [row.symbol, row]));
+    for (const { asset, symbol } of binanceAssets) {
+      const quote = quotes.get(symbol);
+      const price = Number(quote?.lastPrice), change = Number(quote?.priceChangePercent);
       if (Number.isFinite(price) && price > 0) {
-        clientState.quotes.set(r.symbol, { price, change: Number.isFinite(change) ? change : 0 });
+        clientState.quotes.set(asset.symbol, { price, change: Number.isFinite(change) ? change : 0 });
       }
     }
   }
@@ -1545,19 +1551,19 @@ async function executeClientTrade(dir: 'up' | 'down', amountRupees: number, durS
   }
   root.querySelector('#tradeConfirmOverlay')?.classList.remove('open');
   try {
-    const placed = await api.call<{ id: string; dueAt: number; entry: number }>('trade.place', {
+    const placed = await api.call<{ id: string; symbol: string; dueAt: number; entry: number }>('trade.place', {
       symbol: clientState.selected.symbol,
       duration: durSec,
       direction: dir,
       amount: stakeCents,
-      price: !isGateAsset(clientState.selected) && clientState.livePrice > 0 ? clientState.livePrice : undefined,
+      price: binanceSymbol(clientState.selected) && clientState.livePrice > 0 ? clientState.livePrice : undefined,
       requestId: crypto.randomUUID(),
     });
     const updated = await api.call<Home>('home');
     setHome(updated);
     startActiveTradeCountdown({
       id: placed.id,
-      symbol: clientState.selected.symbol,
+      symbol: placed.symbol,
       direction: dir,
       stake: stakeCents,
       dueAt: placed.dueAt,
@@ -1574,7 +1580,10 @@ function updateMarket() {
   clientState.selected = selected;
   clientState.frame = frame;
   const hAsset = root.querySelector('[data-action="client-toggle-assets"]');
-  if (hAsset) hAsset.innerHTML = renderTradeAssetSelector(selected.code);
+  if (hAsset) {
+    hAsset.innerHTML = renderTradeAssetSelector(selected);
+    hAsset.setAttribute('aria-label', 'Choose asset, current pair ' + formatPair(selected.symbol));
+  }
   const ticketIcon = root.querySelector('#tradeTicketAssetIcon');
   if (ticketIcon) ticketIcon.innerHTML = tradeCoinIcon(selected.code, 18);
   const sAsset = root.querySelector('#selectedAssetName');
@@ -1594,7 +1603,7 @@ function updateMarket() {
 
 function details(action: string, row: Row) {
   if (action === 'trade-detail') {
-    dialog('Trade details', definition([['Reference', recordReference(row.id)], ['Asset', String(row.symbol).replace('USDT', '/USDT')],
+    dialog('Trade details', definition([['Reference', recordReference(row.id)], ['Asset', formatPair(String(row.symbol ?? ''))],
       ['Direction', label(row.direction)], ['Stake', credits(row.stake)], ['Entry price', row.entry], ['Expiry', dateTime(row.dueAt)],
       ['Exit price', row.exit], ['Result', label(row.outcome || row.status)], ['Net result', row.pnl === undefined ? '—' : '₹' + credits(row.pnl)]]));
     return;
@@ -1834,7 +1843,7 @@ root.addEventListener('click', async event => {
       case 'asset': {
         const asset = findAsset(id);
         if (asset) {
-          if (asset !== selected && (isGateAsset(asset) || isGateAsset(selected))) {
+          if (asset !== selected) {
             clientState.livePrice = clientState.quotes.get(asset.symbol)?.price ?? 0;
           }
           selected = asset;

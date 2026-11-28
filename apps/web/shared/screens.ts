@@ -1,4 +1,5 @@
 import logoUrl from '../assets/qoption-logo.png';
+import { formatPair } from '../../../functions/src/market';
 import { actionButton, amountField, blank, credits, dateTime, esc, formStatus, label, recordReference, section, state, table, type Row, type Wallet } from './view';
 
 export const userNavGroups = [
@@ -48,7 +49,7 @@ export const adminNavGroups = [
   ] },
 ];
 export const adminNav = adminNavGroups.flatMap(group => group.links);
-export const pair = (value: unknown) => esc(String(value || '').replace(/USDT$/, '/USDT'));
+export const pair = (value: unknown) => esc(formatPair(String(value ?? '')));
 export const chartFrames = ['1m', '5m', '15m', '1h', '4h', '1d'];
 export const brandContent = '<img class="brand-logo" src="' + logoUrl + '" width="40" height="40" alt=""><span class="brand-wordmark">Option</span>';
 export const brand = '<div class="brand" role="img" aria-label="Qoption">' + brandContent + '</div>';

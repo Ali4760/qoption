@@ -1,6 +1,6 @@
 import logoUrl from '../assets/qoption-logo.png';
 import type { ChartMode } from './canvas-chart';
-import { assets, demoPrice, findAsset, isGateAsset, type Asset } from '../../../functions/src/market';
+import { assets, binanceSymbol, demoPrice, findAsset, formatPair, isGateAsset, type Asset } from '../../../functions/src/market';
 import { walletFreeze } from '../../../functions/src/wallet-freeze';
 import { minimumWithdrawalReputation, withdrawalReputationWarning } from '../../../functions/src/withdrawal-reputation';
 import { dateTime, errorMessage, esc, type Home, type Page, type Row } from './view';
@@ -88,15 +88,11 @@ export function clientWithdrawalRestriction(home: Home) {
   return '';
 }
 
-export const formatPair = (sym: string) => {
-  const asset = findAsset(sym);
-  return sym.replace(/USDT$/, asset && isGateAsset(asset) ? '/USDT' : '/USD');
-};
-
-export function renderTradeAssetSelector(code: Asset['code']) {
-  const isBitcoin = code === 'BTC';
-  return tradeCoinIcon(code, isBitcoin ? 14 : 20) +
-    `<span id="headerAsset">${isBitcoin ? 'BT...' : esc(code)}</span>` + clientIcons.chevronDown;
+export function renderTradeAssetSelector(asset: Asset) {
+  const isBitcoin = asset.code === 'BTC';
+  const label = asset.symbol.includes('/') ? formatPair(asset.symbol) : isBitcoin ? 'BT...' : asset.code;
+  return tradeCoinIcon(asset.code, isBitcoin ? 14 : 20) +
+    `<span id="headerAsset">${esc(label)}</span>` + clientIcons.chevronDown;
 }
 
 export function renderTradePair(symbol: string, size = 18) {
@@ -293,10 +289,11 @@ export function clientChartPresentation(mode: ClientState['chartMode'], asset: A
   const nextMode = mode === 'candles' ? 'line' : 'candles';
   const chartType = clientChartTypes[mode];
   const nextType = clientChartTypes[nextMode];
+  const marketLabel = isGateAsset(asset) ? asset.name + ' · Gate spot' : binanceSymbol(asset) ? 'Live market' : 'Simulated market';
   return {
     nextMode,
-    subtitle: `${isGateAsset(asset) ? asset.name + ' · Gate spot' : 'Live market'} · ${chartType.label}`,
-    canvasLabel: `Live market ${chartType.label.toLowerCase()}`,
+    subtitle: `${marketLabel} · ${chartType.label}`,
+    canvasLabel: `${marketLabel} ${chartType.label.toLowerCase()}`,
     toggleLabel: `Switch to ${nextType.label.toLowerCase()}`,
     toggleIcon: nextType.icon,
   } as const;
@@ -336,8 +333,8 @@ export function buildClientShellHtml(home: Home, state: ClientState) {
       </div>
 
       <div class="top-right-controls">
-        <button type="button" class="asset-btn asset-btn-desk" data-action="client-toggle-assets" aria-label="Choose asset">
-          ${renderTradeAssetSelector(state.selected.code)}
+        <button type="button" class="asset-btn asset-btn-desk" data-action="client-toggle-assets" aria-label="Choose asset, current pair ${esc(formatPair(state.selected.symbol))}">
+          ${renderTradeAssetSelector(state.selected)}
         </button>
 
         <div class="balance-group">
@@ -1183,7 +1180,7 @@ export function renderAssetDropdownAndGrid(state: ClientState) {
     const { price, change } = quote;
     return {
       asset,
-      subtitle: usesGate ? asset.name : asset.symbol,
+      subtitle: usesGate || asset.symbol.includes('/') ? asset.name : asset.symbol,
       price: price < 1 ? price.toFixed(4) : price.toFixed(2),
       change: (change >= 0 ? '+' : '') + change.toFixed(2) + '%',
       color: change >= 0 ? 'var(--iq-green)' : 'var(--iq-red)',

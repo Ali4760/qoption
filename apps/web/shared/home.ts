@@ -8,8 +8,8 @@ import { coinIcon, coinLogoUrls } from './coin-icons';
 
 type Quote = { last: number; open: number; high: number; change: number };
 type QuoteRow = { symbol: string; lastPrice?: string; openPrice?: string; highPrice?: string; priceChangePercent?: string };
-const watchlist = assets.filter(asset => asset.code === 'BTC' || asset.code === 'ETH' || asset.code === 'XRP');
-const watchlistSymbols = new Set<string>(watchlist.map(asset => asset.symbol));
+const watchlistSymbols = new Set<string>(['BTCUSDT', 'ETHUSDT', 'XRPUSDT']);
+const watchlist = assets.filter(asset => watchlistSymbols.has(asset.symbol));
 
 const list = document.querySelector<HTMLElement>('#home-market-list')!;
 const status = document.querySelector<HTMLElement>('#home-quote-status')!;
