@@ -46,13 +46,21 @@
   background: var(--bg);
   color: var(--text);
 }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 body { margin: 0; min-width: 320px; }
 button, input, select, textarea { font: inherit; }
-button, a { -webkit-tap-highlight-color: transparent; }
+button, a, [role="button"], [data-action] {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+button, [role="button"], [data-action] {
+  user-select: none;
+  -webkit-user-select: none;
+}
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .45; }
 a { color: var(--link); text-decoration: none; }
+:focus:not(:focus-visible) { outline: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 h1, h2, h3, p { margin: 0; }
 h1 { font-size: clamp(1.65rem, 3vw, 2.2rem); line-height: 1.1; letter-spacing: -.045em; }

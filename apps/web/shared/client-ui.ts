@@ -1119,55 +1119,26 @@ function cancelNotifBannerAnimation(card: HTMLElement) {
   }
 }
 
-function animateNotifBanner(banners: HTMLElement, bell: HTMLElement | null, card: HTMLElement, leaving: boolean) {
+function animateNotifBanner(_banners: HTMLElement, _bell: HTMLElement | null, card: HTMLElement, leaving: boolean) {
   cancelNotifBannerAnimation(card);
-  if (leaving && card.contains(document.activeElement)) bell?.focus({ preventScroll: true });
-  const workspace = banners.parentElement;
-  if (!workspace || !bell || document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches || typeof card.animate !== 'function') {
+  if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches || typeof card.animate !== 'function') {
     if (leaving) card.remove();
     return;
   }
 
-  const rect = card.getBoundingClientRect();
-  const stack = banners.getBoundingClientRect();
-  const icon = bell.getBoundingClientRect();
-  const top = Math.max(rect.top, stack.top);
-  const bottom = Math.min(rect.bottom, stack.bottom);
-  if (!rect.width || !icon.width || bottom <= top) {
-    if (leaving) card.remove();
-    return;
-  }
-
-  const centerY = (top + bottom) / 2;
-  const x = icon.left + icon.width / 2 - (rect.left + rect.width / 2);
-  const y = icon.top + icon.height / 2 - centerY;
-  const scale = Math.min(0.16, icon.width / rect.width, icon.height / (bottom - top));
-  // The fixed clone can reach the bell above the scroll container while the card holds its space.
-  const clone = card.cloneNode(true) as HTMLElement;
-  clone.classList.add('notif-banner-animation');
-  clone.setAttribute('aria-hidden', 'true');
-  clone.inert = true;
-  Object.assign(clone.style, {
-    top: `${rect.top}px`, left: `${rect.left}px`, width: `${rect.width}px`, height: `${rect.height}px`,
-    transformOrigin: `50% ${centerY - rect.top}px`, clipPath: `inset(${top - rect.top}px 0 ${rect.bottom - bottom}px 0)`,
-  });
-  workspace.append(clone);
-  card.classList.add('notif-banner-hidden');
-
-  const collapsed = { transform: `translate(${x}px, ${y}px) scale(${scale})`, opacity: 0 };
-  const expanded = { transform: 'none', opacity: 1 };
-  const animation = clone.animate(leaving ? [expanded, collapsed] : [collapsed, expanded], {
-    duration: leaving ? 260 : 360,
-    easing: leaving ? 'cubic-bezier(.4, 0, .8, .35)' : 'cubic-bezier(.2, .7, .25, 1)',
-    fill: 'both',
+  const hiddenState = { transform: 'translateY(-8px)', opacity: 0 };
+  const visibleState = { transform: 'translateY(0)', opacity: 1 };
+  const animation = card.animate(leaving ? [visibleState, hiddenState] : [hiddenState, visibleState], {
+    duration: leaving ? 180 : 220,
+    easing: leaving ? 'cubic-bezier(.4, 0, 1, 1)' : 'cubic-bezier(0, 0, .2, 1)',
+    fill: 'forwards',
   });
   notifBannerAnimations.set(card, animation);
   const finish = () => {
-    clone.remove();
     if (notifBannerAnimations.get(card) !== animation) return;
     notifBannerAnimations.delete(card);
     if (leaving) card.remove();
-    else card.classList.remove('notif-banner-hidden');
+    else animation.cancel();
   };
   void animation.finished.then(finish, finish);
 }

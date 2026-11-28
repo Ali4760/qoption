@@ -30,6 +30,23 @@
   font-family: "Workspace Outfit", "Segoe UI", system-ui, sans-serif;
   overflow: hidden;
   transition: grid-template-columns 0.25s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#app-interface *,
+#app-interface *::before,
+#app-interface *::after {
+  -webkit-tap-highlight-color: transparent;
+}
+
+#app-interface :is(button, a, [role="button"], [data-action]) {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#app-interface :is(button, a, [role="button"], [data-action]):focus:not(:focus-visible) {
+  outline: none;
 }
 
 #app[data-audience="user"] #app-interface.content-expanded {
@@ -88,10 +105,17 @@
   color: var(--iq-text);
   cursor: pointer;
   flex-shrink: 0;
+  transition: transform 0.14s ease, background 0.16s ease, border-color 0.16s ease;
 }
-#app-interface .mobile-menu-btn:hover {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(148, 178, 208, 0.36);
+#app-interface .mobile-menu-btn:active {
+  transform: scale(0.94);
+  background: rgba(255, 255, 255, 0.08);
+}
+@media (hover: hover) {
+  #app-interface .mobile-menu-btn:hover {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: rgba(148, 178, 208, 0.36);
+  }
 }
 
 #app-interface .top-right-controls {
@@ -160,9 +184,14 @@
   flex-shrink: 0;
   transition: background 0.18s ease, color 0.18s ease;
 }
-#app-interface .hdr-ico:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: #ffffff;
+#app-interface .hdr-ico:active {
+  transform: scale(0.93);
+}
+@media (hover: hover) {
+  #app-interface .hdr-ico:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: #ffffff;
+  }
 }
 
 #app-interface .notif-badge,
@@ -1621,9 +1650,11 @@
   cursor: pointer;
   transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
-#app-interface .notif-banner-card.notif-banner-msg:hover {
-  border-color: rgba(58, 160, 255, 0.8);
-  box-shadow: 0 22px 58px rgba(0, 0, 0, 0.74), 0 0 0 1px rgba(58, 160, 255, 0.2) inset;
+@media (hover: hover) {
+  #app-interface .notif-banner-card.notif-banner-msg:hover {
+    border-color: rgba(58, 160, 255, 0.8);
+    box-shadow: 0 22px 58px rgba(0, 0, 0, 0.74), 0 0 0 1px rgba(58, 160, 255, 0.2) inset;
+  }
 }
 #app-interface .notif-banner-card.notif-banner-msg .notif-banner-label {
   color: var(--iq-blue);
