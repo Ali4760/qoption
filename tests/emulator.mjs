@@ -81,7 +81,8 @@ async function checkInvitations(staff, trader, testClientUids) {
   assert.notEqual(standard, firstStandard);
   assert.equal((await call(staff, 'admin.dashboard')).fundedInvitationCode, funded.code);
   const regular = await newClient();
-  assert.deepEqual((await call(regular, 'access', { inviteCode: standard })).wallet, { available: 0, held: 0 });
+  await call(regular, 'access', { inviteCode: firstStandard }, 400);
+  assert.deepEqual((await call(regular, 'access', { inviteCode: ' ' + standard.toLowerCase() + ' ' })).wallet, { available: 0, held: 0 });
   assert.deepEqual((await call(trader, 'access', { inviteCode: funded.code })).wallet, { available: 0, held: 0 });
 
   const liveSync = db.collection('meta').doc('liveSync');
@@ -123,7 +124,8 @@ async function checkClientReport(staff, trader, testClientUids) {
   const client = await identityCall('signUp', email);
   const uid = client.localId;
   testClientUids.push(uid);
-  const started = await call(client, 'access', { name: 'Report Test' });
+  const { invitationCode } = await call(staff, 'admin.dashboard');
+  const started = await call(client, 'access', { name: 'Report Test', inviteCode: invitationCode });
   const from = Date.UTC(2026, 0, 12), until = Date.UTC(2026, 0, 13);
   const setup = db.batch();
   setup.update(db.collection('wallets').doc(uid), { available: 123450, held: 25000 });
@@ -159,7 +161,17 @@ async function main() {
   try {
     await call(null, 'access', {}, 401);
     await call(trader, 'admin.access', {}, 403);
-    const start = await call(trader, 'access');
+    await call(trader, 'access', {}, 400);
+    await call(trader, 'access', { inviteCode: '   ' }, 400);
+    await call(trader, 'access', { inviteCode: 'INVALID' }, 400);
+    await call(trader, 'home', {}, 400);
+    await call(trader, 'list', { list: 'ledger' }, 400);
+    assert.equal((await db.collection('profiles').doc(uid).get()).exists, false);
+    assert.equal((await db.collection('wallets').doc(uid).get()).exists, false);
+    // A previously generated standard code is stored on the issuer's profile.
+    const inviteCode = 'LEGACYINVITE';
+    await db.collection('profiles').doc(staff.localId).set({ invitation_code: inviteCode }, { merge: true });
+    const start = await call(trader, 'access', { inviteCode });
     assert.deepEqual(start.wallet, { available: 0, held: 0 });
     const clientNumber = start.profile.clientNumber;
     assert.ok(Number.isSafeInteger(clientNumber) && clientNumber > 0);

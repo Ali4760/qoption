@@ -28,6 +28,9 @@ type Mutation = (tx: Transaction) => Promise<Data>;
 function fail(code: ConstructorParameters<typeof HttpsError>[0], message: string): never {
   throw new HttpsError(code, message);
 }
+function requireInvitation(): never {
+  throw new HttpsError('failed-precondition', 'An invitation code is required to finish creating your account.', { reason: 'invite-required' });
+}
 function record(value: unknown): Data {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('invalid-argument', 'Invalid request.');
   return value as Data;
@@ -85,6 +88,18 @@ async function bumpSync(fields: Record<string, unknown>, userUids: string[] = []
 
 const profile = (uid: string) => db.collection('profiles').doc(uid);
 const wallet = (uid: string) => db.collection('wallets').doc(uid);
+
+async function checkStandardInvite(tx: Transaction, code: string) {
+  const staff = await tx.get(db.collection('staff').where('active', '==', true));
+  const issuers = staff.docs.filter(doc => {
+    const roles = doc.get('roles');
+    return Array.isArray(roles) && roles.some(role => ['admin', 'finance', 'support'].includes(role));
+  });
+  const staffProfiles = issuers.length ? await tx.getAll(...issuers.map(issuer => profile(issuer.id))) : [];
+  if (!staffProfiles.some(doc => String(doc.get('invitation_code') ?? '').trim().toUpperCase() === code)) {
+    fail('invalid-argument', 'This invitation code is invalid or has been replaced.');
+  }
+}
 
 function isClientNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
@@ -161,25 +176,28 @@ async function upsertProfile(uid: string, email: string, nameParam?: string, inv
     fail('permission-denied', 'Staff accounts cannot access the client workspace. Use the admin panel.');
   }
   const trimmedName = nameParam?.trim().slice(0, 60);
-  const trimmedInvite = inviteCodeParam?.trim().slice(0, 40);
-  const normalizedInvite = trimmedInvite?.toUpperCase();
+  const normalizedInvite = inviteCodeParam?.trim().toUpperCase();
   const fundedInvite = normalizedInvite && (normalizedInvite.startsWith(legacyFundedCodePrefix) || shortFundedCodePattern.test(normalizedInvite))
     ? normalizedInvite : undefined;
   const created = await db.runTransaction(async tx => {
     const [user, balance] = await Promise.all([tx.get(profile(uid)), tx.get(wallet(uid))]);
     let invitation: { issuer: DocumentSnapshot; replacement: DocumentReference } | undefined;
     const now = Date.now();
-    if (!user.exists && !balance.exists && fundedInvite) {
-      const matches = await tx.get(db.collection('staff').where('fundedInvitationCode', '==', fundedInvite).limit(2));
-      const issuer = matches.docs[0];
-      const staff = issuer?.data();
-      if (matches.size !== 1 || staff?.active !== true || !Array.isArray(staff.roles) || !staff.roles.includes('admin')) {
-        fail('invalid-argument', 'This 2000 invitation code is invalid or has been replaced.');
-      }
-      invitation = { issuer, replacement: await unusedFundedInviteCode(tx, fundedInvite) };
-    }
-    const invitedBy = invitation?.issuer.id ?? '';
     if (!user.exists) {
+      if (!normalizedInvite) requireInvitation();
+      if (normalizedInvite.length > 40) fail('invalid-argument', 'Check the invitation code length.');
+      if (fundedInvite) {
+        if (balance.exists) fail('invalid-argument', 'Enter a standard invitation code to finish setting up your existing wallet.');
+        const matches = await tx.get(db.collection('staff').where('fundedInvitationCode', '==', fundedInvite).limit(2));
+        const issuer = matches.docs[0];
+        const staff = issuer?.data();
+        if (matches.size !== 1 || staff?.active !== true || !Array.isArray(staff.roles) || !staff.roles.includes('admin')) {
+          fail('invalid-argument', 'This 2000 invitation code is invalid or has been replaced.');
+        }
+        invitation = { issuer, replacement: await unusedFundedInviteCode(tx, fundedInvite) };
+      } else {
+        await checkStandardInvite(tx, normalizedInvite);
+      }
       const name = trimmedName || email.split('@')[0]?.slice(0, 40) || 'Trader';
       const clientNumber = await reserveClientNumbers(tx, 1);
       tx.create(profile(uid), {
@@ -188,11 +206,11 @@ async function upsertProfile(uid: string, email: string, nameParam?: string, inv
         email,
         name,
         nameSearch: name.toLowerCase(),
-        invitation_code: invitedBy ? '2000 Invitation Code' : fundedInvite ? '' : trimmedInvite || '',
+        invitation_code: invitation ? '2000 Invitation Code' : normalizedInvite,
         createdAt: now,
         tradeEnabled: true,
         withdrawalEnabled: true,
-        assignedTo: invitedBy
+        assignedTo: invitation?.issuer.id ?? ''
       });
     } else {
       const updates: Record<string, unknown> = {};
@@ -201,14 +219,11 @@ async function upsertProfile(uid: string, email: string, nameParam?: string, inv
         updates.name = trimmedName;
         updates.nameSearch = trimmedName.toLowerCase();
       }
-      if (trimmedInvite && !fundedInvite) {
-        updates.invitation_code = trimmedInvite;
-      }
       if (Object.keys(updates).length) tx.update(profile(uid), updates);
     }
     if (!balance.exists) {
-      tx.create(wallet(uid), { available: invitedBy ? invitationBonus : 0, held: 0 });
-      if (invitedBy) ledger(tx, uid, 'invitation_bonus_' + uid, 'Invitation bonus', invitationBonus, 0, now, '2000 Invitation Code signup credit');
+      tx.create(wallet(uid), { available: invitation ? invitationBonus : 0, held: 0 });
+      if (invitation) ledger(tx, uid, 'invitation_bonus_' + uid, 'Invitation bonus', invitationBonus, 0, now, '2000 Invitation Code signup credit');
     }
     if (invitation) replaceFundedInviteCode(tx, invitation.issuer, invitation.replacement);
     return !user.exists;
@@ -688,6 +703,7 @@ async function home(user: Actor) {
     own('trades', user.uid).where('status', '==', 'open').orderBy('createdAt', 'desc').limit(8).get(),
     defaultSettingsRef().get(), depositSettingsRef(user.uid).get(),
   ]);
+  if (!person.exists) requireInvitation();
   const rawProfile = person.data() || {};
   const { withdrawalPinHash, ...safeProfile } = rawProfile as Record<string, unknown>;
   return {
@@ -1272,10 +1288,12 @@ export const workspace = onCall({ region, enforceAppCheck: local ? false : requi
   // For client ops, verify the caller is NOT a staff member (belt + suspenders check in addition to upsertProfile guard).
   // This prevents a staff account from using the client API even if they already have a stale profile document.
   if (!isAdminOp) {
-    const staffDoc = await db.collection('staff').doc(user.uid).get();
+    const staff = db.collection('staff').doc(user.uid);
+    const [staffDoc, client] = op === 'access' || op === 'home' ? [await staff.get()] : await db.getAll(staff, profile(user.uid));
     if (staffDoc.exists && staffDoc.get('active') === true) {
       fail('permission-denied', 'Staff accounts cannot access the client workspace. Use the admin panel.');
     }
+    if (client && !client.exists) requireInvitation();
   }
 
   switch (op) {

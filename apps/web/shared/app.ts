@@ -260,10 +260,10 @@ const dialogShell = '<dialog id="details" aria-labelledby="detail-heading"></dia
 function definition(entries: [string, unknown][]) {
   return '<dl>' + entries.map(([name, value]) => '<dt>' + esc(name) + '</dt><dd>' + esc(value ?? '—') + '</dd>').join('') + '</dl>';
 }
-function showAuth(notice = '') {
+function showAuth(notice = '', needsInvite = false) {
   stop();
   if (!admin) {
-    root.innerHTML = userLogin({ registration, signedIn: !!person, remember: rememberPreference(true), showQuickStart: emulator, notice }) + dialogShell;
+    root.innerHTML = userLogin({ registration, signedIn: !!person, remember: rememberPreference(true), showQuickStart: emulator, notice, needsInvite }) + dialogShell;
     return;
   }
   const heading = admin ? 'Admin sign-in' : registration ? 'Create your trading account' : 'Sign in';
@@ -839,7 +839,10 @@ async function start() {
         else noteClientActivity();
         await render();
       } catch (error) {
-        if (latest === authVersion) showAuth(errorMessage(error));
+        if (latest === authVersion) {
+          const needsInvite = !admin && (error as { details?: { reason?: string } } | null)?.details?.reason === 'invite-required';
+          showAuth(errorMessage(error), needsInvite);
+        }
       } finally {
         if (latest === authVersion) void finishStartup(root);
       }

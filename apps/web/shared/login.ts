@@ -7,9 +7,10 @@ type LoginOptions = {
   remember: boolean;
   showQuickStart: boolean;
   notice: string;
+  needsInvite: boolean;
 };
 
-export function userLogin({ registration, signedIn, remember, showQuickStart, notice }: LoginOptions) {
+export function userLogin({ registration, signedIn, remember, showQuickStart, notice, needsInvite }: LoginOptions) {
   const title = signedIn ? 'Account access' : registration ? 'Create an account' : 'Sign in';
   const status = notice ? '<p class="login-alert" role="alert">' + esc(notice) + '</p>' : '';
   const form = signedIn ? '<button class="button login-submit" type="button" data-action="signout">Sign out</button>' :
@@ -24,7 +25,8 @@ export function userLogin({ registration, signedIn, remember, showQuickStart, no
     (!registration ? '<button class="login-link" type="button" data-action="reset">Forgot password?</button>' : '') + '</div>' +
     '<button class="button login-submit" type="submit" aria-live="polite">' + (registration ? 'Create account' : 'Sign in') + '</button>' + formStatus() + '</form>';
 
-  const alternate = !signedIn ? '<p class="login-alternate">' + (registration ? 'Already have an account?' : 'New to Qoption?') +
+  const alternate = needsInvite ? '<p class="login-alternate"><a href="/register" class="login-link">Finish account setup</a></p>' :
+    !signedIn ? '<p class="login-alternate">' + (registration ? 'Already have an account?' : 'New to Qoption?') +
     ' <a href="' + (registration ? '/login' : '/register') + '" class="login-link">' + (registration ? 'Sign in' : 'Create an account') + '</a></p>' : '';
   const quickStartLink = showQuickStart && !signedIn
     ? '<button class="button secondary login-quick-start" data-action="quick-start" type="button">Open trading workspace</button>' : '';
