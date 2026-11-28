@@ -10,4 +10,9 @@ gha-creds-*.json
 
 /dist/
 /functions/lib/
+/apps/android/.gradle/
+/apps/android/.local/
+/apps/android/**/build/
+/apps/android/local.properties
+/apps/android/output/
 *-debug.log

@@ -101,7 +101,7 @@
 }
 
 .register-fields label { align-content: start; }
-.register-fields label small { margin-left: 4px; color: var(--muted); font-weight: 450; }
+.register-required { color: var(--red); }
 .register-hint { grid-column: 1 / -1; color: var(--muted); font-size: .79rem; }
 
 .register-passwords {

@@ -62,47 +62,61 @@ async function checkInvitations(staff, trader, testClientUids) {
   await db.collection('staff').doc(staff.localId).update({ fundedInvitationCode: legacyCode });
   const legacyClient = await newClient();
   assert.deepEqual((await call(legacyClient, 'access', { inviteCode: legacyCode })).wallet, { available: 200000, held: 0 });
+  const afterLegacy = await call(staff, 'admin.dashboard');
+  assert.match(afterLegacy.fundedInvitationCode, /^0[A-HJ-NP-Z2-9]{7}$/);
+  const retryClient = await newClient();
+  await call(retryClient, 'access', { inviteCode: legacyCode }, 400);
 
   const { code: firstStandard } = await generate('standard');
   assert.match(firstStandard, /^[A-HJ-NP-Z2-9]{8}$/);
   const request = { kind: 'funded', requestId: randomUUID() };
   const funded = await call(staff, 'admin.invite.refresh', request);
   assert.match(funded.code, /^0[A-HJ-NP-Z2-9]{7}$/);
+  assert.notEqual(funded.code, afterLegacy.fundedInvitationCode);
   assert.deepEqual(await call(staff, 'admin.invite.refresh', request), funded);
   assert.equal((await call(staff, 'admin.dashboard')).invitationCode, firstStandard);
-  const retryClient = await newClient();
-  await call(retryClient, 'access', { inviteCode: legacyCode }, 400);
+  await call(retryClient, 'access', { inviteCode: afterLegacy.fundedInvitationCode }, 400);
 
   const { code: standard } = await generate('standard');
   assert.notEqual(standard, firstStandard);
   assert.equal((await call(staff, 'admin.dashboard')).fundedInvitationCode, funded.code);
   const regular = await newClient();
-  assert.deepEqual((await call(regular, 'access', { inviteCode: standard })).wallet, { available: 0, held: 0 });
+  await call(regular, 'access', { inviteCode: firstStandard }, 400);
+  assert.deepEqual((await call(regular, 'access', { inviteCode: ' ' + standard.toLowerCase() + ' ' })).wallet, { available: 0, held: 0 });
   assert.deepEqual((await call(trader, 'access', { inviteCode: funded.code })).wallet, { available: 0, held: 0 });
 
-  const bonusClient = await newClient();
+  const liveSync = db.collection('meta').doc('liveSync');
+  const updates = (await liveSync.get()).get('fundedInvitationUpdates');
+  const candidates = await Promise.all([newClient(), newClient()]);
   const registration = { inviteCode: '  ' + funded.code.toLowerCase() + '  ', amount: 1 };
-  const attempts = await Promise.all([call(bonusClient, 'access', registration), call(bonusClient, 'access', registration)]);
-  for (const result of attempts) {
-    assert.deepEqual(result.wallet, { available: 200000, held: 0 });
-    assert.equal(result.profile.assignedTo, staff.localId);
-    assert.equal(result.profile.invitation_code, '2000 Invitation Code');
-  }
+  const attempts = await Promise.allSettled(candidates.map(client => call(client, 'access', registration)));
+  const winner = attempts.findIndex(attempt => attempt.status === 'fulfilled');
+  assert.notEqual(winner, -1, 'One new client can claim the invitation');
+  const rejected = attempts[1 - winner];
+  assert.equal(rejected.status, 'rejected', 'Only one new client can claim the invitation');
+  assert.match(rejected.reason.message, /This 2000 invitation code is invalid or has been replaced/);
+  const bonusClient = candidates[winner];
+  const { value: result } = attempts[winner];
+  assert.deepEqual(result.wallet, { available: 200000, held: 0 });
+  assert.equal(result.profile.assignedTo, staff.localId);
+  assert.equal(result.profile.invitation_code, '2000 Invitation Code');
+  assert.equal((await db.collection('wallets').doc(candidates[1 - winner].localId).get()).exists, false);
+
+  assert.deepEqual((await call(bonusClient, 'access', registration)).wallet, { available: 200000, held: 0 });
   const { rows } = await call(bonusClient, 'list', { list: 'ledger' });
   assert.deepEqual(rows.map(row => [row.kind, row.availableDelta]), [['Invitation bonus', 200000]]);
-  const secondBonusClient = await newClient();
-  assert.deepEqual((await call(secondBonusClient, 'access', { inviteCode: funded.code })).wallet, { available: 200000, held: 0 });
-  assert.equal((await call(staff, 'admin.dashboard')).fundedInvitationCode, funded.code);
-
-  const { code: replacement } = await generate('funded');
-  assert.notEqual(replacement, funded.code);
+  await call(retryClient, 'access', { inviteCode: funded.code }, 400);
   const dashboard = await call(staff, 'admin.dashboard');
   assert.equal(dashboard.invitationCode, standard);
-  assert.equal(dashboard.fundedInvitationCode, replacement);
-  await call(retryClient, 'access', { inviteCode: funded.code }, 400);
-  const currentCode = { inviteCode: replacement };
+  assert.match(dashboard.fundedInvitationCode, /^0[A-HJ-NP-Z2-9]{7}$/);
+  assert.notEqual(dashboard.fundedInvitationCode, funded.code);
+  assert.equal(dashboard.fundedInvitationVersion, funded.fundedInvitationVersion + 1);
+  assert.equal((await liveSync.get()).get('fundedInvitationUpdates'), updates + 1);
+
+  const currentCode = { inviteCode: dashboard.fundedInvitationCode };
   assert.deepEqual((await call(retryClient, 'access', currentCode)).wallet, { available: 200000, held: 0 });
   assert.deepEqual((await call(bonusClient, 'access', currentCode)).wallet, { available: 200000, held: 0 });
+  await call(candidates[1 - winner], 'access', currentCode, 400);
 }
 
 async function checkClientReport(staff, trader, testClientUids) {
@@ -110,7 +124,8 @@ async function checkClientReport(staff, trader, testClientUids) {
   const client = await identityCall('signUp', email);
   const uid = client.localId;
   testClientUids.push(uid);
-  const started = await call(client, 'access', { name: 'Report Test' });
+  const { invitationCode } = await call(staff, 'admin.dashboard');
+  const started = await call(client, 'access', { name: 'Report Test', inviteCode: invitationCode });
   const from = Date.UTC(2026, 0, 12), until = Date.UTC(2026, 0, 13);
   const setup = db.batch();
   setup.update(db.collection('wallets').doc(uid), { available: 123450, held: 25000 });
@@ -146,7 +161,17 @@ async function main() {
   try {
     await call(null, 'access', {}, 401);
     await call(trader, 'admin.access', {}, 403);
-    const start = await call(trader, 'access');
+    await call(trader, 'access', {}, 400);
+    await call(trader, 'access', { inviteCode: '   ' }, 400);
+    await call(trader, 'access', { inviteCode: 'INVALID' }, 400);
+    await call(trader, 'home', {}, 400);
+    await call(trader, 'list', { list: 'ledger' }, 400);
+    assert.equal((await db.collection('profiles').doc(uid).get()).exists, false);
+    assert.equal((await db.collection('wallets').doc(uid).get()).exists, false);
+    // A previously generated standard code is stored on the issuer's profile.
+    const inviteCode = 'LEGACYINVITE';
+    await db.collection('profiles').doc(staff.localId).set({ invitation_code: inviteCode }, { merge: true });
+    const start = await call(trader, 'access', { inviteCode });
     assert.deepEqual(start.wallet, { available: 0, held: 0 });
     const clientNumber = start.profile.clientNumber;
     assert.ok(Number.isSafeInteger(clientNumber) && clientNumber > 0);
@@ -225,7 +250,8 @@ async function main() {
 
     const withdrawal = await call(trader, 'funding.request', { kind: 'withdrawal', amount: 1500, requestId: randomUUID() });
     assert.equal((await call(trader, 'home')).wallet.held, 1500);
-    await call(trader, 'funding.cancel', { id: withdrawal.id, requestId: randomUUID() });
+    await call(trader, 'funding.cancel', { id: withdrawal.id, requestId: randomUUID() }, 404);
+    await call(staff, 'admin.funding.decide', { id: withdrawal.id, status: 'rejected', reason: 'Admin rejected test withdrawal', requestId: randomUUID() });
     assert.equal((await call(trader, 'home')).wallet.available, settled.wallet.available);
 
     const qrImage = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aS94AAAAASUVORK5CYII=';
@@ -268,8 +294,8 @@ async function main() {
 
     const [matchingDeposits, matchingWithdrawals, matchingTrades, matchingAudit] = await Promise.all([
       call(staff, 'admin.funding', { kind: 'deposit', status: 'approved', search: '123456789012' }),
-      call(staff, 'admin.funding', { kind: 'withdrawal', status: 'cancelled', search: email.toUpperCase() }),
-      call(staff, 'admin.trades', { search: 'BTC/USDT' }),
+      call(staff, 'admin.funding', { kind: 'withdrawal', status: 'rejected', search: email.toUpperCase() }),
+      call(staff, 'admin.trades', { search: 'BTC/USD' }),
       call(staff, 'admin.audit', { search: 'Verified test request' }),
     ]);
     assert.ok(matchingDeposits.rows.some(row => row.id === deposit.id));
@@ -294,6 +320,14 @@ async function main() {
     assert.equal((await call(staff, 'admin.messages.read', { uid, marker: sent.id })).read, true);
     assert.equal(await unreadMarker(staff), null);
     assert.equal((await call(staff, 'admin.messages', { uid })).supportUnreadMarker, undefined);
+
+    const staffReply = await call(staff, 'admin.message.send', { uid, message: 'Support reply test', requestId: randomUUID() });
+    const msgNotifs = await call(trader, 'list', { list: 'notifications' });
+    const msgNotif = msgNotifs.rows.find(row => row.id === 'msg_' + staffReply.id);
+    assert.ok(msgNotif, 'Staff support message also pushes a notification to the client');
+    assert.equal(msgNotif.type, 'MESSAGE');
+    assert.equal(msgNotif.read, false);
+    assert.equal(msgNotif.message, 'Support reply test');
 
     otherStaff = await identityCall('signUp', 'support-' + randomUUID() + '@example.test');
     const otherStaffRef = db.collection('staff').doc(otherStaff.localId);
@@ -335,7 +369,30 @@ async function main() {
     assert.equal(new Set([...firstMatch.rows, ...secondMatch.rows].map(row => row.id)).size, 28);
     assert.ok([...firstMatch.rows, ...secondMatch.rows].every(row => row.uid === uid));
     await call(staff, 'admin.funding', { ...search, search: 'another query', cursor: firstMatch.cursor }, 400);
-    const pushed = await call(staff, 'admin.notifications.push', { uid, title: 'Maintenance Alert', message: 'Scheduled check', requestId: randomUUID() });
+    const installation = randomUUID();
+    const token = 'test-device:' + randomUUID();
+    const registration = { installation, token };
+    await call(null, 'androidPush.register', registration, 401);
+    await call(staff, 'androidPush.register', registration, 403);
+    await call(trader, 'androidPush.register', { installation: 'invalid', token }, 400);
+    await call(trader, 'androidPush.register', registration);
+    await call(trader, 'androidPush.register', registration);
+    const devices = db.collection('androidPushDevices').where('uid', '==', uid);
+    const registered = await devices.get();
+    assert.equal(registered.size, 1);
+    assert.equal(registered.docs[0].get('token'), token);
+    const directRead = await fetch(firestoreUrl + 'androidPushDevices/' + registered.docs[0].id,
+      { headers: { Authorization: 'Bearer ' + trader.idToken } });
+    assert.equal(directRead.status, 403);
+
+    const pushRequest = { uid, title: 'Maintenance Alert', message: 'Scheduled check', requestId: randomUUID() };
+    const pushed = await call(staff, 'admin.notifications.push', pushRequest);
+    assert.deepEqual(await call(staff, 'admin.notifications.push', pushRequest), pushed);
+    const jobs = await db.collection('androidPushJobs').where('uid', '==', uid).get();
+    assert.equal(jobs.docs.filter(job => job.id === pushed.id).length, 1);
+    assert.ok(jobs.docs.some(job => job.id === 'msg_' + staffReply.id));
+    await call(trader, 'androidPush.unregister', { installation });
+    assert.ok((await devices.get()).empty);
     const notifsBefore = await call(trader, 'list', { list: 'notifications' });
     const targetNotif = notifsBefore.rows.find(row => row.id === pushed.id);
     assert.ok(targetNotif, 'Pushed notification is listed for trader');
@@ -368,7 +425,7 @@ async function main() {
     const remainingWithdrawal = await withdraw(available);
     assert.equal((await call(trader, 'home')).wallet.available, amountToFreeze);
     await place(100, 400);
-    await call(trader, 'funding.cancel', { id: remainingWithdrawal.id, requestId: randomUUID() });
+    await call(staff, 'admin.funding.decide', { id: remainingWithdrawal.id, status: 'rejected', reason: 'Release hold for freeze test', requestId: randomUUID() });
     await place(available);
     assert.equal((await call(trader, 'home')).wallet.available, amountToFreeze);
 
@@ -377,12 +434,26 @@ async function main() {
     assert.equal(unfrozen.profile.freezeAmount, false);
     assert.equal(unfrozen.profile.frozenAmount, 0);
     const unfrozenWithdrawal = await withdraw(100);
-    await call(trader, 'funding.cancel', { id: unfrozenWithdrawal.id, requestId: randomUUID() });
+    await call(staff, 'admin.funding.decide', { id: unfrozenWithdrawal.id, status: 'rejected', reason: 'Release hold after unfreeze test', requestId: randomUUID() });
+
+    await call(staff, 'admin.client.adjust', { uid: adminCreated.uid, amount: 4000, reason: 'Fund pair identity tests', requestId: randomUUID() });
+    for (const [symbol, label] of [['BTCUSDT', 'BTC/USD'], ['BTC/USDT', 'BTC/USDT'], ['BTSUSDT', 'BTS/USD'], ['BTS/USDT', 'BTS/USDT']]) {
+      const trade = await call(adminCreatedClient, 'trade.place', { ...tradeInput, symbol, requestId: randomUUID() });
+      assert.equal(trade.symbol, symbol);
+      const ref = db.collection('trades').doc(trade.id);
+      assert.equal((await ref.get()).get('symbol'), symbol);
+      await ref.update({ dueAt: Date.now() - 1000 });
+      assert.equal((await call(adminCreatedClient, 'home')).wallet.held, 0);
+      const notification = await db.collection('notifications').doc('trade_' + trade.id).get();
+      assert.ok(notification.get('message').includes('on ' + label + '.'));
+      const matches = (await call(staff, 'admin.trades', { search: label })).rows.filter(row => row.uid === adminCreated.uid);
+      assert.deepEqual(matches.map(row => row.symbol), [symbol]);
+    }
 
     console.log('Firebase integration passed: invitation bonuses, zero opening balances, account separation, rules, client activity, trades, funding references, deposit settings, support chat, notifications, wallet freezes, and pagination.');
   } finally {
     const cleanup = db.batch();
-    for (const name of ['trades', 'funding', 'ledger', 'messages', 'notifications', 'audit', 'operationReceipts']) {
+    for (const name of ['trades', 'funding', 'ledger', 'messages', 'notifications', 'androidPushDevices', 'androidPushJobs', 'audit', 'operationReceipts']) {
       const snapshot = await db.collection(name).where('uid', 'in', testClientUids).get();
       for (const doc of snapshot.docs) cleanup.delete(doc.ref);
     }

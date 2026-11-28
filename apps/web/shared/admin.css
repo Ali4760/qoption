@@ -613,23 +613,39 @@
 .admin-shell .messages {
   padding: 18px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
 .admin-shell .message {
-  border: 1px solid var(--admin-line);
-  background: #0f1e2f;
-  border-radius: 8px;
+  max-inline-size: min(85%, 40rem);
   padding: 11px 14px;
   overflow-wrap: anywhere;
 }
 
+.admin-shell .message-client {
+  justify-self: start;
+  border: 1px solid #2b4b6e;
+  background: #142b44;
+  border-radius: 13px 13px 13px 4px;
+}
+
+.admin-shell .message-support {
+  justify-self: end;
+  border: 1px solid var(--admin-green-border);
+  background: #10382f;
+  border-radius: 13px 13px 4px 13px;
+}
+
 .admin-shell .message small {
-  color: #7fa0be;
+  color: #9cb9d8;
   display: block;
   margin-bottom: 4px;
   font-size: .79rem;
 }
+
+.admin-shell .message-support small { color: #9acabb; }
+.admin-shell .message p { margin: 0; white-space: pre-wrap; }
 
 /* ─── Dialog ─────────────────────────────────────────────── */
 .admin-shell ~ :is(dialog, .toast) {

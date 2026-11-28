@@ -1,0 +1,421 @@
+package com.qoption.app;
+
+import android.Manifest;
+import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
+import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
+import androidx.webkit.JavaScriptReplyProxy;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
+import com.google.firebase.messaging.FirebaseMessaging;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.UUID;
+
+public final class MainActivity extends ComponentActivity {
+    static final String ORIGIN = "https://qoption-6c226.web.app";
+    private static final String HOME = ORIGIN + "/trade";
+    private static final int REQUEST_NOTIFICATIONS = 100;
+    private static final int SAVE_CSV = 101;
+    private static final int MAX_CSV_LENGTH = 512 * 1024;
+    private static final long EXPORT_LIFETIME_MS = 24L * 60 * 60 * 1000;
+
+    private FrameLayout root;
+    private WebView site;
+    private View connectionError;
+    private String failedUrl;
+    private JavaScriptReplyProxy registrationReply;
+    private boolean tokenInFlight;
+    private File pendingExport;
+    private AlertDialog exitDialog;
+    private final BroadcastReceiver tokenListener = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { synchronizeToken(); }
+    };
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        QoptionMessagingService.createChannel(this);
+        ContextCompat.registerReceiver(this, tokenListener, new IntentFilter(QoptionMessagingService.TOKEN_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED);
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(getColor(R.color.app_background));
+        site = new WebView(this);
+        root.addView(site, new FrameLayout.LayoutParams(-1, -1));
+        connectionError = connectionErrorView();
+        root.addView(connectionError, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                android.graphics.Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
+                view.setPadding(safe.left, safe.top, safe.right, Math.max(safe.bottom, keyboard.bottom));
+                return insets;
+            });
+        }
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() { handleBack(); }
+        });
+
+        site.getSettings().setJavaScriptEnabled(true);
+        site.getSettings().setDomStorageEnabled(true);
+        site.getSettings().setAllowFileAccess(false);
+        site.getSettings().setAllowContentAccess(false);
+        site.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        site.setBackgroundColor(getColor(R.color.app_background));
+        site.setWebViewClient(new SiteNavigation());
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(site, "QoptionAndroid", Collections.singleton(ORIGIN),
+                (view, message, origin, mainFrame, reply) -> {
+                    if (mainFrame && isSite(origin)) receive(message.getData(), reply);
+                });
+        }
+
+        if (state != null) {
+            String pendingPath = state.getString("pendingExport");
+            if (pendingPath != null) pendingExport = new File(pendingPath);
+        }
+        boolean restoring = state != null && !isNotification(getIntent()) && site.restoreState(state) != null;
+        if (!restoring) open(getIntent());
+    }
+
+    private static boolean isSite(Uri uri) {
+        return uri != null && "https".equalsIgnoreCase(uri.getScheme())
+            && "qoption-6c226.web.app".equalsIgnoreCase(uri.getHost())
+            && (uri.getPort() == -1 || uri.getPort() == 443) && uri.getUserInfo() == null;
+    }
+
+    private boolean isNotification(Intent intent) {
+        String id = intent == null ? null : intent.getStringExtra(QoptionMessagingService.INBOX);
+        return id != null && id.matches("[A-Za-z0-9_-]{1,128}");
+    }
+
+    private void open(Intent intent) {
+        if (isNotification(intent)) {
+            String id = intent.getStringExtra(QoptionMessagingService.INBOX);
+            intent.removeExtra(QoptionMessagingService.INBOX);
+            site.loadUrl(Uri.parse(HOME).buildUpon().appendQueryParameter("androidNotification", id).toString());
+        } else {
+            site.loadUrl(HOME);
+        }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (isNotification(intent)) open(intent);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        site.saveState(state);
+        if (pendingExport != null) state.putString("pendingExport", pendingExport.getPath());
+        super.onSaveInstanceState(state);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        site.onResume();
+        checkRelease();
+        synchronizeToken();
+    }
+
+    @Override protected void onPause() {
+        site.onPause();
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        unregisterReceiver(tokenListener);
+        registrationReply = null;
+        root.removeView(site);
+        site.destroy();
+        super.onDestroy();
+    }
+
+    private void checkRelease() {
+        site.evaluateJavascript("window.dispatchEvent(new Event('qoption-android-resume'))", null);
+    }
+
+    private void handleBack() {
+        if (connectionError.getVisibility() == View.VISIBLE || !isSite(Uri.parse(site.getUrl() == null ? "" : site.getUrl()))) {
+            navigateBack();
+            return;
+        }
+        site.evaluateJavascript("window.dispatchEvent(new Event('qoption-android-back',{cancelable:true}))",
+            handled -> { if (!"false".equals(handled)) navigateBack(); });
+    }
+
+    private void navigateBack() {
+        if (site.canGoBack()) {
+            site.goBack();
+            return;
+        }
+        if (exitDialog == null || !exitDialog.isShowing()) {
+            exitDialog = new AlertDialog.Builder(this)
+                .setMessage("Exit Qoption?")
+                .setNegativeButton("Stay", (dialog, which) -> dialog.dismiss())
+                .setPositiveButton("Exit", (dialog, which) -> finish())
+                .show();
+        }
+    }
+
+    private final class SiteNavigation extends WebViewClient {
+        @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            Uri url = request.getUrl();
+            if (!request.isForMainFrame() || isSite(url)) return false;
+            String scheme = url.getScheme();
+            if ("https".equalsIgnoreCase(scheme) || "mailto".equalsIgnoreCase(scheme) || "tel".equalsIgnoreCase(scheme)) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, url));
+                } catch (android.content.ActivityNotFoundException ignored) {
+                    Toast.makeText(MainActivity.this, "No app can open this link.", Toast.LENGTH_SHORT).show();
+                }
+            }
+            return true;
+        }
+
+        @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+            registrationReply = null;
+            connectionError.setVisibility(View.GONE);
+        }
+
+        @Override public void onPageFinished(WebView view, String url) {
+            if (isSite(Uri.parse(url))) checkRelease();
+        }
+
+        @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            if (request.isForMainFrame()) showConnectionError(request.getUrl());
+        }
+
+        @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
+            if (request.isForMainFrame() && error.getStatusCode() >= 500) showConnectionError(request.getUrl());
+        }
+    }
+
+    private View connectionErrorView() {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setBackgroundColor(getColor(R.color.app_background));
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER);
+        panel.setVisibility(View.GONE);
+        TextView heading = new TextView(this);
+        heading.setText("Qoption couldn’t load");
+        heading.setTextColor(getColor(android.R.color.white));
+        heading.setTextSize(22);
+        heading.setGravity(Gravity.CENTER);
+        panel.addView(heading);
+        TextView detail = new TextView(this);
+        detail.setText("Check your internet connection and try again.");
+        detail.setTextColor(0xFFB6C6DF);
+        detail.setTextSize(15);
+        int space = Math.round(16 * getResources().getDisplayMetrics().density);
+        detail.setPadding(space, space, space, space);
+        detail.setGravity(Gravity.CENTER);
+        panel.addView(detail);
+        Button retry = new Button(this);
+        retry.setText("Retry");
+        retry.setOnClickListener(view -> {
+            site.loadUrl(failedUrl == null ? HOME : failedUrl);
+        });
+        panel.addView(retry);
+        return panel;
+    }
+
+    private void showConnectionError(Uri url) {
+        if (isSite(url)) {
+            failedUrl = url.toString();
+            connectionError.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void receive(String raw, JavaScriptReplyProxy reply) {
+        if (raw == null || raw.length() > MAX_CSV_LENGTH + 4096) return;
+        try {
+            JSONObject message = new JSONObject(raw);
+            switch (message.optString("command")) {
+                case "signIn":
+                    String uid = message.optString("uid");
+                    if (!uid.isEmpty() && uid.length() <= 128) beginNotifications(uid, reply);
+                    break;
+                case "signOut":
+                    registrationReply = null;
+                    QoptionMessagingService.settings(this).edit().remove(QoptionMessagingService.ACCOUNT).apply();
+                    QoptionMessagingService.notificationManager(this).cancelAll();
+                    break;
+                case "notificationSettings":
+                    Intent settings = Build.VERSION.SDK_INT >= 26
+                        ? new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
+                        : new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null));
+                    startActivity(settings);
+                    break;
+                case "csv":
+                    export(message.optString("filename"), message.optString("csv"));
+                    break;
+                default:
+                    break;
+            }
+        } catch (JSONException | android.content.ActivityNotFoundException ignored) {
+            // The website can continue if an optional native action is unavailable.
+        }
+    }
+
+    private void beginNotifications(String uid, JavaScriptReplyProxy reply) {
+        SharedPreferences preferences = QoptionMessagingService.settings(this);
+        if (!uid.equals(preferences.getString(QoptionMessagingService.ACCOUNT, ""))) {
+            QoptionMessagingService.notificationManager(this).cancelAll();
+            preferences.edit().putString(QoptionMessagingService.ACCOUNT, uid).apply();
+        }
+        registrationReply = reply;
+        if (Build.VERSION.SDK_INT >= 33 && !preferences.getBoolean("permission_requested", false)
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            preferences.edit().putBoolean("permission_requested", true).apply();
+            requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, REQUEST_NOTIFICATIONS);
+        }
+        synchronizeToken();
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == REQUEST_NOTIFICATIONS) synchronizeToken();
+    }
+
+    private void synchronizeToken() {
+        if (registrationReply == null || tokenInFlight) return;
+        String uid = QoptionMessagingService.settings(this).getString(QoptionMessagingService.ACCOUNT, "");
+        if (uid.isEmpty()) return;
+        if (!QoptionMessagingService.canNotify(this)) {
+            sendRegistration(uid, "");
+            return;
+        }
+        tokenInFlight = true;
+        FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
+            tokenInFlight = false;
+            if (isDestroyed() || registrationReply == null) return;
+            if (!uid.equals(QoptionMessagingService.settings(this).getString(QoptionMessagingService.ACCOUNT, ""))) {
+                synchronizeToken();
+                return;
+            }
+            if (QoptionMessagingService.canNotify(this)) sendRegistration(uid, task.isSuccessful() ? task.getResult() : "");
+        });
+    }
+
+    private void sendRegistration(String uid, String token) {
+        JSONObject registration = new JSONObject();
+        try {
+            registration.put("type", "registration");
+            registration.put("uid", uid);
+            registration.put("token", token);
+            registration.put("installation", QoptionMessagingService.installation(this));
+            registrationReply.postMessage(registration.toString());
+        } catch (JSONException ignored) {
+            // Every field has a primitive value.
+        }
+    }
+
+    private void export(String filename, String csv) {
+        if (!filename.matches("(trade|transaction)-history\\.csv") || csv.length() > MAX_CSV_LENGTH || csv.isEmpty()) {
+            Toast.makeText(this, "This CSV couldn’t be exported.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+            .setTitle("Export history")
+            .setItems(new String[] { "Save CSV", "Share CSV" }, (dialog, choice) -> {
+                try {
+                    File file = cacheCsv(filename, csv);
+                    if (choice == 0) {
+                        pendingExport = file;
+                        Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/csv")
+                            .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, filename);
+                        startActivityForResult(save, SAVE_CSV);
+                    } else {
+                        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".exports", file);
+                        Intent share = new Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_STREAM, uri)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        share.setClipData(ClipData.newRawUri(filename, uri));
+                        startActivity(Intent.createChooser(share, "Share CSV"));
+                    }
+                } catch (IOException | android.content.ActivityNotFoundException error) {
+                    Toast.makeText(this, "Couldn’t export this file.", Toast.LENGTH_SHORT).show();
+                }
+            }).show();
+    }
+
+    private File cacheCsv(String filename, String csv) throws IOException {
+        File exports = new File(getCacheDir(), "exports");
+        File[] oldExports = exports.listFiles();
+        if (oldExports != null) {
+            for (File folder : oldExports) {
+                if (System.currentTimeMillis() - folder.lastModified() < EXPORT_LIFETIME_MS) continue;
+                File[] files = folder.listFiles();
+                if (files != null) for (File file : files) file.delete();
+                folder.delete();
+            }
+        }
+        File folder = new File(exports, UUID.randomUUID().toString());
+        if (!folder.mkdirs()) throw new IOException("Export folder could not be created");
+        File file = new File(folder, filename);
+        try (java.io.FileOutputStream output = new java.io.FileOutputStream(file)) {
+            output.write(csv.getBytes(StandardCharsets.UTF_8));
+        }
+        return file;
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != SAVE_CSV || pendingExport == null) return;
+        File file = pendingExport;
+        pendingExport = null;
+        try {
+            if (result != RESULT_OK || data == null || data.getData() == null) return;
+            try (java.io.FileInputStream input = new java.io.FileInputStream(file);
+                    OutputStream output = getContentResolver().openOutputStream(data.getData())) {
+                if (output == null) throw new IOException("The destination could not be opened");
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+            }
+            Toast.makeText(this, "CSV saved.", Toast.LENGTH_SHORT).show();
+        } catch (IOException error) {
+            Toast.makeText(this, "Couldn’t save this file.", Toast.LENGTH_SHORT).show();
+        } finally {
+            file.delete();
+        }
+    }
+}

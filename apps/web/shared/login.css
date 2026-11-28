@@ -1,21 +1,12 @@
 .login-page {
   min-height: 100dvh;
   display: grid;
-  grid-template-columns: minmax(390px, .88fr) minmax(0, 1.12fr);
+  place-items: center;
+  padding: clamp(18px, 4vw, 40px);
   background: var(--public-page-glow), var(--public-page-fill);
   color: var(--text);
   --login-muted: var(--muted);
   --login-accent: var(--link);
-}
-
-.login-access, .login-market {
-  display: grid;
-  align-items: center;
-  padding: clamp(32px, 6vw, 90px);
-}
-
-.login-access {
-  justify-items: center;
 }
 
 .login-card {
@@ -28,18 +19,17 @@
   box-shadow: 0 18px 44px #03070d70;
 }
 
-.login-brand { margin-bottom: 40px; }
+.login-brand { margin-bottom: clamp(24px, 5vw, 40px); }
 .login-brand .brand-logo {
   width: 56px;
   height: 56px;
 }
 .login-heading { margin-bottom: 26px; }
 .login-heading h1 { font-size: clamp(2.1rem, 4vw, 3rem); letter-spacing: -.045em; }
-.login-heading p, .login-alternate, .login-market-content > p {
+.login-alternate {
   color: var(--login-muted);
   font-size: .94rem;
 }
-.login-heading p { margin-top: 9px; }
 
 .login-form {
   display: grid;
@@ -109,52 +99,4 @@ button[data-sign-in-state="granted"] { opacity: 1; }
 }
 .login-alternate { margin-top: 15px; }
 .login-quick-start { margin-top: 14px; }
-.login-footer { margin-top: 26px; padding-top: 15px; border-top: 1px solid var(--line); }
 .login-card #auth-notice:not(:empty) { margin-top: 9px; }
-
-.login-market {
-  border-left: 1px solid var(--line);
-  justify-items: center;
-}
-.login-market-content { width: min(100%, 600px); }
-.login-market-content h2 {
-  font-size: clamp(2rem, 4.6vw, 4.4rem);
-  max-width: 590px;
-  line-height: 1.03;
-  letter-spacing: -.055em;
-}
-.login-market-content > p { margin: 12px 0 26px; }
-.login-chart-card {
-  overflow: hidden;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: 16px;
-  box-shadow: 0 20px 55px #03070d70;
-}
-.login-chart-heading, .login-chart-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 16px;
-}
-.login-chart-heading { color: var(--muted); font-size: .8rem; border-bottom: 1px solid var(--line); }
-.login-ticker { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-size: .98rem; font-weight: 720; }
-.login-ticker small { color: var(--muted); font-size: inherit; font-weight: 520; }
-.login-chart-card .chart { height: clamp(175px, 28vh, 275px); }
-.login-chart-footer { justify-content: flex-end; border-top: 1px solid var(--line); }
-
-@media (max-width: 850px) {
-  .login-page { grid-template-columns: minmax(335px, .96fr) minmax(0, 1.04fr); }
-  .login-access, .login-market { padding: 34px 30px; }
-}
-@media (max-width: 680px) {
-  .login-page { grid-template-columns: minmax(0, 1fr); }
-  .login-access { padding: 38px 24px 30px; }
-  .login-brand { margin-bottom: 29px; }
-  .login-market { padding: 29px 24px 36px; border-left: 0; border-top: 1px solid var(--line); }
-  .login-market-content > p { margin-bottom: 18px; }
-}
-@media (max-width: 360px) {
-  .login-access, .login-market { padding-left: 18px; padding-right: 18px; }
-}

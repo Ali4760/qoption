@@ -5,13 +5,14 @@ import './admin.css';
 import './client-replica.css';
 import { createUserWithEmailAndPassword, getMultiFactorResolver, multiFactor, onAuthStateChanged, sendEmailVerification, sendPasswordResetEmail,
   signInWithEmailAndPassword, signOut, TotpMultiFactorGenerator, type MultiFactorError, type MultiFactorResolver, type TotpSecret, type User } from 'firebase/auth';
-import { assets, demoPrice, findAsset, isGateAsset, profitForDuration, type Asset } from '../../../functions/src/market';
+import { assets, binanceSymbol, demoPrice, findAsset, formatPair, isGateAsset, profitForDuration, type Asset } from '../../../functions/src/market';
 import { gateTicker } from '../../../functions/src/gate-market';
 import type { ClientReport } from '../../../functions/src/client-report';
 import { legacyFundedCodePattern, shortFundedCodePattern } from '../../../functions/src/invitation-codes';
 import { walletFreeze } from '../../../functions/src/wallet-freeze';
 import { withdrawalReputationWarning } from '../../../functions/src/withdrawal-reputation';
 import { connect, emulator, rememberPreference, setRememberPreference } from './firebase';
+import { checkAndroidReleaseWhen, clearAndroidDraft, connectAndroidPush, isAndroidApp, openAndroidNotificationSettings } from './android';
 import { userLogin } from './login';
 import { tradeCoinIcon } from './coin-icons';
 import { finishStartup, showStartup } from './startup';
@@ -22,29 +23,34 @@ import { adminActionIcons, adminLogoutIcon, adminNav, adminNavGroups, brand, cha
 import { actionButton, amountField, credits, dateTime, errorMessage, esc, formStatus, label, pager, recordReference, section, showFormStatus, state, table, type DepositSettings, type Home, type Page, type Profile, type Row, type Wallet } from './view';
 import {
   buildClientShellHtml, buildLeaderboardHtml, buildProfileTabHtml, buildTradeHistoryHtml, buildTransactionHistoryHtml, buildWalletTabHtml,
-  clientChartPresentation, clientIcons, clientWithdrawalRestriction, createLeaderboardData, curSym, downloadCsv, durationChoices, filterTrades, filterTransactions,
-  fmtMoney, fmtSignedMoney, formatDurationLabel, formatPair, isNotifUnread, renderAssetDropdownAndGrid, renderBankFieldsHtml,
-  renderAssetsBalance, renderDepositPaymentHtml, renderNotificationsOverlayList, renderOrderBookHtml, renderRealAccountBalance, renderReputationValue, renderTradePair, renderTxnDetailHtml,
+  clientChartPresentation, clientIcons, clientWithdrawalRestriction, curSym, downloadCsv, durationChoices, filterTrades, filterTransactions,
+  fmtMoney, fmtSignedMoney, formatDurationLabel, isNotifUnread, renderAssetDropdownAndGrid, renderBankFieldsHtml,
+  renderAssetsBalance, renderDepositPaymentHtml, renderNotificationsOverlayList, renderOrderBookHtml, renderRealAccountBalance, renderReputationValue, renderTxnDetailHtml,
   renderTradeAssetSelector,
-  updateNotifBanners, validateBankDetails, type ClientState,
+  LEADERBOARD_ROTATION_MS, updateNotifBanners, validateBankDetails, type ClientState,
 } from './client-ui';
 
 const root = document.querySelector<HTMLElement>('#app')!;
 const admin = root.dataset.audience === 'admin';
 const first = admin ? 'overview' : 'trade';
+const DEFAULT_TRADE_FRAME = '15m';
 let api: Awaited<ReturnType<typeof connect>>;
+let androidPush: ReturnType<typeof connectAndroidPush>;
 let person: User | null;
 let home: Home | undefined;
 let roles: string[] = [];
 let access = false, version = 0, authVersion = 0, clockOffset = 0;
 let adminSessionExpiresAt = 0, adminSessionTimer = 0;
 let adminSignInNotice = '';
-let route = first, selected: Asset = assets[0], frame = '1m';
+let suppressMsgOutsideClose = false;
+let route = first, selected: Asset = assets[0], frame = DEFAULT_TRADE_FRAME;
 let adminLocation = adminRouteForPath(location.pathname);
-type AdminClientIdentity = { uid: string; clientNumber: number };
+type AdminClientIdentity = { uid: string; clientNumber?: number };
 let adminClient: AdminClientIdentity | undefined;
 let chart: ReturnType<typeof import('./canvas-chart').mountChart> | undefined;
 let refreshTimer = 0, toastTimer = 0, quoteTimer = 0, activeTradeInt = 0, tradeSettling = false;
+let clientTradeSubmitting = false;
+let leaderboardTimer = 0;
 let registration = !admin && new URLSearchParams(location.search).get('mode') === 'register';
 let resolver: MultiFactorResolver | undefined;
 let secret: TotpSecret | undefined;
@@ -63,7 +69,7 @@ let lastClientActivity = 0;
 let lastClientActivityReport = -Infinity;
 let syncUnsub: (() => void) | undefined;
 let syncInitialized = false;
-let prevAdminSync = { tradesAt: 0, fundingAt: 0, clientsAt: 0, auditAt: 0, messagesAt: 0 };
+let prevAdminSync = { tradesAt: 0, fundingAt: 0, clientsAt: 0, auditAt: 0, messagesAt: 0, fundedInvitationUpdates: 0 };
 let prevUserUpdatedAt = 0;
 let prevUserDepositSettingsAt = 0;
 let silentRefreshQueued = false;
@@ -79,8 +85,8 @@ const clientState: ClientState = {
   depositMethod: 'USDT_BSC',
   depositPresetAmount: 3000,
   depositReferenceNumber: '',
-  selected: assets[0],
-  frame: '1m',
+  selected,
+  frame,
   chartMode: 'candles',
   selDur: DEFAULT_TRADE_DURATION,
   selProfit: profitForDuration(DEFAULT_TRADE_DURATION),
@@ -91,7 +97,6 @@ const clientState: ClientState = {
   messages: [],
   fundingRows: [],
   tradeRows: [],
-  leaderboardRows: createLeaderboardData(),
   pendingTrade: null,
   activeTrade: null,
   lastSettledAlertId: '',
@@ -114,6 +119,7 @@ const stop = () => {
   clearInterval(refreshTimer);
   clearInterval(quoteTimer);
   clearInterval(activeTradeInt);
+  window.clearTimeout(leaderboardTimer);
   quoteTimer = 0; activeTradeInt = 0;
 };
 const stopSync = () => {
@@ -123,7 +129,7 @@ const stopSync = () => {
   clientActivityTimer = 0;
   lastClientActivityReport = -Infinity;
   syncInitialized = false;
-  prevAdminSync = { tradesAt: 0, fundingAt: 0, clientsAt: 0, auditAt: 0, messagesAt: 0 };
+  prevAdminSync = { tradesAt: 0, fundingAt: 0, clientsAt: 0, auditAt: 0, messagesAt: 0, fundedInvitationUpdates: 0 };
   prevUserUpdatedAt = 0;
   prevUserDepositSettingsAt = 0;
   adminCache.clear();
@@ -259,11 +265,10 @@ const dialogShell = '<dialog id="details" aria-labelledby="detail-heading"></dia
 function definition(entries: [string, unknown][]) {
   return '<dl>' + entries.map(([name, value]) => '<dt>' + esc(name) + '</dt><dd>' + esc(value ?? '—') + '</dd>').join('') + '</dl>';
 }
-function showAuth(notice = '') {
+function showAuth(notice = '', needsInvite = false) {
   stop();
   if (!admin) {
-    root.innerHTML = userLogin({ registration, signedIn: !!person, remember: rememberPreference(true), showQuickStart: emulator, notice }) + dialogShell;
-    void attachLoginChart();
+    root.innerHTML = userLogin({ registration, signedIn: !!person, remember: rememberPreference(true), showQuickStart: emulator, notice, needsInvite }) + dialogShell;
     return;
   }
   const heading = admin ? 'Admin sign-in' : registration ? 'Create your trading account' : 'Sign in';
@@ -280,20 +285,6 @@ function showAuth(notice = '') {
     (person ? '<button class="button secondary compact" data-action="signout">Sign out</button>' : '') +
     (emulator && !person ? '<button class="button secondary" data-action="quick-start">Open trading workspace</button>' : '') +
     '</div><p id="auth-notice" class="form-status" role="status"></p>' + dialogShell + '</section></div>';
-}
-async function attachLoginChart() {
-  const canvas = root.querySelector<HTMLCanvasElement>('#login-chart');
-  const status = root.querySelector<HTMLElement>('#login-chart-status');
-  if (!canvas || !status) return;
-  try {
-    const { mountChart } = await import('./canvas-chart');
-    if (!canvas.isConnected) return;
-    chart = mountChart(canvas, status, () => {});
-    chart.load(assets[0], '5m', false);
-    status.textContent = 'Live chart';
-  } catch {
-    if (status.isConnected) status.textContent = 'Chart unavailable';
-  }
 }
 function authNotice(message: string) {
   const node = root.querySelector('#auth-notice');
@@ -360,8 +351,12 @@ async function fetchLiveMarketQuotes() {
   if (admin || !access) return;
   const session = authVersion;
   const gate = assets.find(isGateAsset);
-  const syms = assets.filter(asset => !isGateAsset(asset)).map(asset => asset.symbol);
-  const url = 'https://data-api.binance.vision/api/v3/ticker/24hr?symbols=' + encodeURIComponent(JSON.stringify(syms));
+  const binanceAssets = assets.flatMap(asset => {
+    const symbol = binanceSymbol(asset);
+    return symbol ? [{ asset, symbol }] : [];
+  });
+  const symbols = new Set(binanceAssets.map(market => market.symbol));
+  const url = 'https://data-api.binance.vision/api/v3/ticker/24hr?symbols=' + encodeURIComponent(JSON.stringify([...symbols]));
   const [binanceQuotes, gateQuote] = await Promise.allSettled([
     fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(6000) }).then(async response =>
       response.ok ? await response.json() as { symbol: string; lastPrice: string; priceChangePercent: string }[] : [],
@@ -370,10 +365,12 @@ async function fetchLiveMarketQuotes() {
   ]);
   if (!access || session !== authVersion) return;
   if (binanceQuotes.status === 'fulfilled') {
-    for (const r of binanceQuotes.value) {
-      const price = Number(r.lastPrice), change = Number(r.priceChangePercent);
+    const quotes = new Map(binanceQuotes.value.map(row => [row.symbol, row]));
+    for (const { asset, symbol } of binanceAssets) {
+      const quote = quotes.get(symbol);
+      const price = Number(quote?.lastPrice), change = Number(quote?.priceChangePercent);
       if (Number.isFinite(price) && price > 0) {
-        clientState.quotes.set(r.symbol, { price, change: Number.isFinite(change) ? change : 0 });
+        clientState.quotes.set(asset.symbol, { price, change: Number.isFinite(change) ? change : 0 });
       }
     }
   }
@@ -464,7 +461,7 @@ function startActiveTradeCountdown(trade: { id: string; symbol: string; directio
   card.innerHTML = `
     <h5 style="color:#fff;margin:0 0 18px;font-weight:800;letter-spacing:.06em;">TRADE ACTIVE</h5>
     <div class="blind-label">ASSET</div>
-    <div class="blind-val">${renderTradePair(trade.symbol)}</div>
+    <div class="blind-val">${esc(formatPair(trade.symbol))}</div>
     <div class="blind-label">DIRECTION</div>
     <div class="blind-val" style="color:${isUp ? 'var(--iq-green)' : 'var(--iq-red)'};">${isUp ? 'BUY' : 'SELL'}</div>
     <div class="blind-timer" id="blindTimer">00:00</div>
@@ -509,7 +506,7 @@ function startActiveTradeCountdown(trade: { id: string; symbol: string; directio
           resultCard.innerHTML = `
             <h5 style="color:var(--iq-muted);margin:0 0 12px;font-weight:800;">TRADE RESULT</h5>
             <h1 style="font-weight:900;color:${color};margin:0 0 8px;font-size:34px;">${esc(fmtSignedMoney(pnl, home))}</h1>
-            <div style="font-weight:800;margin-bottom:20px;color:#fff;">${renderTradePair(String(settled.symbol || trade.symbol))}</div>
+            <div style="font-weight:800;margin-bottom:20px;color:#fff;">${esc(formatPair(String(settled.symbol || trade.symbol)))}</div>
             <button type="button" class="replica-primary-btn" data-action="client-close-result">CONTINUE</button>`;
         } else {
           resultOverlay?.classList.remove('open');
@@ -542,7 +539,12 @@ function renderClientTabContent(tab: ClientState['activeTab']) {
     if (el) el.innerHTML = buildTradeHistoryHtml(home, clientState);
   } else if (tab === 'leaderboard') {
     const el = root.querySelector<HTMLElement>('#leaderboardTab');
-    if (el) el.innerHTML = buildLeaderboardHtml(home, clientState);
+    if (!el) return;
+    window.clearTimeout(leaderboardTimer);
+    const now = Date.now() + clockOffset;
+    const period = Math.floor(now / LEADERBOARD_ROTATION_MS);
+    el.innerHTML = buildLeaderboardHtml(home, period);
+    leaderboardTimer = window.setTimeout(() => renderClientTabContent('leaderboard'), (period + 1) * LEADERBOARD_ROTATION_MS - now);
   } else if (tab === 'profile') {
     const el = root.querySelector<HTMLElement>('#profileTab');
     if (el) el.innerHTML = buildProfileTabHtml(home);
@@ -583,6 +585,7 @@ async function refreshClientTabData(tab: ClientState['activeTab'], force = false
 }
 
 function activateClientTab(tab: ClientState['activeTab']) {
+  if (tab !== 'leaderboard') window.clearTimeout(leaderboardTimer);
   clientState.activeTab = tab;
   const appIf = root.querySelector<HTMLElement>('#app-interface');
   if (appIf) {
@@ -692,17 +695,19 @@ function startRealtimeSync() {
         clientsAt: Number(data.clientsAt || 0),
         auditAt: Number(data.auditAt || 0),
         messagesAt: Number(data.messagesAt || 0),
+        fundedInvitationUpdates: Number(data.fundedInvitationUpdates || 0),
       };
       if (!syncInitialized) {
-        prevAdminSync = next;
+        // The first snapshot can arrive after a dashboard request has already started.
+        prevAdminSync = { ...next, fundedInvitationUpdates: 0 };
         syncInitialized = true;
-        return;
       }
       const tradesChanged = next.tradesAt > prevAdminSync.tradesAt;
       const fundingChanged = next.fundingAt > prevAdminSync.fundingAt;
       const clientsChanged = next.clientsAt > prevAdminSync.clientsAt;
       const auditChanged = next.auditAt > prevAdminSync.auditAt;
       const messagesChanged = canChat() && next.messagesAt !== prevAdminSync.messagesAt;
+      const fundedInvitationsChanged = role('admin') && next.fundedInvitationUpdates > prevAdminSync.fundedInvitationUpdates;
       prevAdminSync = next;
 
       if (tradesChanged) invalidateAdminCache(['trades', 'overview']);
@@ -710,12 +715,13 @@ function startRealtimeSync() {
       if (clientsChanged) invalidateAdminCache(['clients', 'client', 'overview']);
       if (auditChanged) invalidateAdminCache(['audit']);
       if (messagesChanged) invalidateAdminCache(['clients', 'client']);
+      if (fundedInvitationsChanged) invalidateAdminCache(['overview']);
 
       if (fundingChanged && route !== 'overview') {
         void refreshAdminBadges();
       }
       const shouldRefreshCurrent =
-        (route === 'overview' && (tradesChanged || fundingChanged || clientsChanged)) ||
+        (route === 'overview' && (tradesChanged || fundingChanged || clientsChanged || fundedInvitationsChanged)) ||
         (route === 'trades' && tradesChanged) ||
         ((route === 'clients' || route === 'client') && clientsChanged) ||
         (messagesChanged && (route === 'clients' || (route === 'client' && clientSection() === 'messages'))) ||
@@ -798,6 +804,7 @@ async function start() {
   replaceWorkspacePath(workspaceEntryPath(location, admin ? adminNav : undefined));
   try {
     api = await connect(admin ? 'admin' : 'user', expireAdminSession);
+    if (!admin) androidPush = connectAndroidPush(api);
     onAuthStateChanged(api.auth, async user => {
       const signInButton = user ? root.querySelector<HTMLButtonElement>(
         '[data-form="auth"] button[data-sign-in-state="pending"], dialog[open] [data-form="mfa"] button[data-sign-in-state="pending"]',
@@ -805,6 +812,7 @@ async function start() {
       resetWorkspaceSession(user);
       const latest = authVersion;
       if (!user) {
+        androidPush?.setUser(undefined);
         showAuth(adminSignInNotice);
         adminSignInNotice = '';
         void finishStartup(root);
@@ -841,10 +849,26 @@ async function start() {
         }
         access = true; shell(); startRealtimeSync();
         if (admin) void refreshAdminBadges();
-        else noteClientActivity();
+        else {
+          noteClientActivity();
+          androidPush?.setUser(user.uid);
+        }
         await render();
+        if (latest === authVersion && !admin && isAndroidApp) {
+          const url = new URL(location.href);
+          if (url.searchParams.has('androidNotification')) {
+            root.querySelector('#notifOverlay')?.classList.add('open');
+            url.searchParams.delete('androidNotification');
+            history.replaceState(history.state, '', url);
+            void hydrateClientSidebarData();
+          }
+        }
       } catch (error) {
-        if (latest === authVersion) showAuth(errorMessage(error));
+        if (latest === authVersion) {
+          androidPush?.setUser(undefined);
+          const needsInvite = !admin && (error as { details?: { reason?: string } } | null)?.details?.reason === 'invite-required';
+          showAuth(errorMessage(error), needsInvite);
+        }
       } finally {
         if (latest === authVersion) void finishStartup(root);
       }
@@ -863,8 +887,9 @@ type OverviewData = {
   withdrawals: number;
   invitationCode?: string;
   fundedInvitationCode?: string;
+  fundedInvitationVersion?: number;
 };
-type AdminPayload = { payload: unknown; rows: Row[]; next: string | null; clientRow?: Row; invitationRevision?: number };
+type AdminPayload = { payload: unknown; rows: Row[]; next: string | null; clientRow?: Row; invitationRevision?: number; fundedInvitationUpdates?: number };
 type ListBundle = { rows: Row[]; next: string | null };
 
 function clientSummaryHtml(data: ClientBundle['data']) {
@@ -906,7 +931,7 @@ const overviewCards = [
 
 const invitationCards = [
   { kind: 'standard', key: 'invitationCode', title: 'Client Invitation Code', copy: 'Copy code', description: 'Share this code with new clients to register under your management.' },
-  { kind: 'funded', key: 'fundedInvitationCode', title: '2000 Invitation Code', copy: 'Copy 2000 code', description: 'Share this reusable code to give each new client ₹2,000 at registration.' },
+  { kind: 'funded', key: 'fundedInvitationCode', title: '2000 Invitation Code', copy: 'Copy 2000 code', description: 'This code gives one new client ₹2,000 at registration. A new code appears here after each redemption.' },
 ] as const;
 
 function invitationCardHtml(card: typeof invitationCards[number], code: string) {
@@ -977,7 +1002,7 @@ function clientRowCells(row: Row) {
   const balance = Number(row.balance ?? 0);
   const mode = String(row.tradeMode || 'auto').toLowerCase();
   return [
-    number === undefined ? '—' : '#' + number,
+    number === undefined ? '<span title="Waiting for the server to assign a client ID">Pending</span>' : '#' + number,
     '<strong class="client-name">' + esc(String(row.name || '')) + '</strong><div class="client-email">' + esc(String(row.email || '')) + '</div><div class="client-uid">UID: ' + esc(shortUid) + '</div>',
     '<span class="vip-badge' + (vipUnverified ? ' unverified' : '') + '">' + esc(vipLabel) + '</span><div class="rep-score">Rep: ' + rep + '</div>',
     '₹' + credits(balance),
@@ -1167,9 +1192,10 @@ function buildAdminHtml(targetRoute: string, payload: unknown): string {
 async function fetchAdminPayload(targetRoute: string, current: List): Promise<AdminPayload> {
   if (targetRoute === 'overview') {
     const requestedRevision = invitationRevision;
+    const fundedInvitationUpdates = prevAdminSync.fundedInvitationUpdates;
     const values = await api.call<OverviewData>('admin.dashboard');
     setAdminBadges(values.deposits, values.withdrawals);
-    return { payload: values, rows: [], next: null, invitationRevision: requestedRevision };
+    return { payload: values, rows: [], next: null, invitationRevision: requestedRevision, fundedInvitationUpdates };
   }
   if (targetRoute === 'client') {
     const uid = clientId(), thread = clientSection() === 'messages';
@@ -1318,13 +1344,21 @@ function cacheAdminPayload(key: string, targetRoute: string, result: AdminPayloa
     if (current) {
       // A refresh can return an older snapshot or omit a code the server already confirmed.
       for (const { key: codeKey } of invitationCards) {
+        if (codeKey === 'fundedInvitationCode' && values.fundedInvitationVersion !== undefined) {
+          if (values.fundedInvitationVersion < (current.fundedInvitationVersion ?? 0)) {
+            values.fundedInvitationVersion = current.fundedInvitationVersion;
+            values.fundedInvitationCode = current.fundedInvitationCode;
+          }
+          continue;
+        }
         if (current[codeKey] && (result.invitationRevision !== invitationRevision || !values[codeKey])) {
           values[codeKey] = current[codeKey];
         }
       }
     }
   }
-  adminCache.set(key, { key, route: targetRoute, data: result.payload, rows: result.rows, next: result.next, ts: Date.now(), dirty: false });
+  const dirty = targetRoute === 'overview' && (result.fundedInvitationUpdates ?? 0) < prevAdminSync.fundedInvitationUpdates;
+  adminCache.set(key, { key, route: targetRoute, data: result.payload, rows: result.rows, next: result.next, ts: Date.now(), dirty });
 }
 
 async function silentRefreshCurrentRoute(button?: HTMLElement) {
@@ -1433,7 +1467,7 @@ async function render() {
   }
   if (route === 'client') {
     const { reference } = adminLocation;
-    if (!adminClient || (reference !== String(adminClient.clientNumber) && reference !== adminClient.uid)) {
+    if (reference !== adminClient?.uid && reference !== adminClient?.clientNumber?.toString()) {
       adminClient = undefined;
       visibleRows.clear();
       const loading = window.setTimeout(() => {
@@ -1444,16 +1478,22 @@ async function render() {
         if (run !== version) return;
         adminClient = client;
       } catch (error) {
-        if (run === version) {
+        if (run !== version) return;
+        const legacyServer = error instanceof Error && 'code' in error && error.code === 'functions/not-found' &&
+          /^This operation is unavailable\.(?: \[404\])?$/.test(error.message);
+        if (legacyServer && /^[A-Za-z0-9_-]{1,128}$/.test(reference) && !/^\d+$/.test(reference)) {
+          // The existing report and message operations still authorize access by UID.
+          adminClient = { uid: reference };
+        } else {
           content().innerHTML = title('Client details', errorMessage(error)) +
             '<a class="button secondary" data-nav="clients" href="' + adminPath('clients') + '">Back to clients</a>';
+          return;
         }
-        return;
       } finally {
         window.clearTimeout(loading);
       }
     }
-    replaceWorkspacePath(adminClientPath(adminClient.clientNumber, clientSection() === 'messages'));
+    replaceWorkspacePath(adminClientPath(adminClient.clientNumber ?? adminClient.uid, clientSection() === 'messages'));
   } else {
     adminClient = undefined;
     replaceWorkspacePath(adminPath(route));
@@ -1526,7 +1566,7 @@ function openClientTradeConfirm(dir: 'up' | 'down') {
 }
 
 async function executeClientTrade(dir: 'up' | 'down', amountRupees: number, durSec: number, profitPct: number) {
-  if (!home || clientState.activeTrade) return;
+  if (!home || clientState.activeTrade || clientTradeSubmitting) return;
   if (!home.profile.tradeEnabled || home.profile.frozen) {
     clientAlert('Trading Restricted', home.profile.frozen ? 'Account is frozen. Contact support.' : 'Trading is paused for this account.');
     return;
@@ -1543,20 +1583,21 @@ async function executeClientTrade(dir: 'up' | 'down', amountRupees: number, durS
     return;
   }
   root.querySelector('#tradeConfirmOverlay')?.classList.remove('open');
+  clientTradeSubmitting = true;
   try {
-    const placed = await api.call<{ id: string; dueAt: number; entry: number }>('trade.place', {
+    const placed = await api.call<{ id: string; symbol: string; dueAt: number; entry: number }>('trade.place', {
       symbol: clientState.selected.symbol,
       duration: durSec,
       direction: dir,
       amount: stakeCents,
-      price: !isGateAsset(clientState.selected) && clientState.livePrice > 0 ? clientState.livePrice : undefined,
+      price: binanceSymbol(clientState.selected) && clientState.livePrice > 0 ? clientState.livePrice : undefined,
       requestId: crypto.randomUUID(),
     });
     const updated = await api.call<Home>('home');
     setHome(updated);
     startActiveTradeCountdown({
       id: placed.id,
-      symbol: clientState.selected.symbol,
+      symbol: placed.symbol,
       direction: dir,
       stake: stakeCents,
       dueAt: placed.dueAt,
@@ -1565,6 +1606,8 @@ async function executeClientTrade(dir: 'up' | 'down', amountRupees: number, durS
     });
   } catch (err) {
     clientAlert('Trade Error', errorMessage(err));
+  } finally {
+    clientTradeSubmitting = false;
   }
 }
 
@@ -1573,7 +1616,10 @@ function updateMarket() {
   clientState.selected = selected;
   clientState.frame = frame;
   const hAsset = root.querySelector('[data-action="client-toggle-assets"]');
-  if (hAsset) hAsset.innerHTML = renderTradeAssetSelector(selected.code);
+  if (hAsset) {
+    hAsset.innerHTML = renderTradeAssetSelector(selected);
+    hAsset.setAttribute('aria-label', 'Choose asset, current pair ' + formatPair(selected.symbol));
+  }
   const ticketIcon = root.querySelector('#tradeTicketAssetIcon');
   if (ticketIcon) ticketIcon.innerHTML = tradeCoinIcon(selected.code, 18);
   const sAsset = root.querySelector('#selectedAssetName');
@@ -1593,7 +1639,7 @@ function updateMarket() {
 
 function details(action: string, row: Row) {
   if (action === 'trade-detail') {
-    dialog('Trade details', definition([['Reference', recordReference(row.id)], ['Asset', String(row.symbol).replace('USDT', '/USDT')],
+    dialog('Trade details', definition([['Reference', recordReference(row.id)], ['Asset', formatPair(String(row.symbol ?? ''))],
       ['Direction', label(row.direction)], ['Stake', credits(row.stake)], ['Entry price', row.entry], ['Expiry', dateTime(row.dueAt)],
       ['Exit price', row.exit], ['Result', label(row.outcome || row.status)], ['Net result', row.pnl === undefined ? '—' : '₹' + credits(row.pnl)]]));
     return;
@@ -1635,8 +1681,7 @@ function details(action: string, row: Row) {
       '<label>Reason<input name="reason" minlength="3" maxlength="240" required></label><button class="button">Record decision</button>' + formStatus() + '</form>');
   } else {
     const title = isAdminWithdrawalView ? 'Bank Details' : 'Funding receipt';
-    dialog(title, info + (!admin && row.kind === 'withdrawal' && row.status === 'pending' ?
-      '<form data-form="funding.cancel"><input type="hidden" name="id" value="' + id + '"><button class="button secondary">Cancel withdrawal</button>' + formStatus() + '</form>' : ''));
+    dialog(title, info);
   }
 }
 async function openDepositSettings(uid: string) {
@@ -1773,7 +1818,11 @@ root.addEventListener('click', async event => {
         break;
       }
       case 'dismiss-menu': dismissNavigation(true); break;
-      case 'signout': await signOut(api.auth); break;
+      case 'signout':
+        if (androidPush) await androidPush.signOut();
+        await signOut(api.auth);
+        break;
+      case 'android-notification-settings': openAndroidNotificationSettings(); break;
       case 'registration': registration = !registration; showAuth(); break;
       case 'password-visibility': {
         const password = root.querySelector<HTMLInputElement>('#login-password');
@@ -1833,12 +1882,12 @@ root.addEventListener('click', async event => {
       case 'asset': {
         const asset = findAsset(id);
         if (asset) {
-          if (asset !== selected && (isGateAsset(asset) || isGateAsset(selected))) {
+          if (asset !== selected) {
             clientState.livePrice = clientState.quotes.get(asset.symbol)?.price ?? 0;
           }
           selected = asset;
           clientState.selected = asset;
-          if (asset.code === 'BTG') frame = '1d';
+          frame = asset.code === 'BTG' ? '1d' : DEFAULT_TRADE_FRAME;
           root.querySelector('#assetList')?.classList.remove('show');
           if (!admin && clientState.activeTab === 'assets') go(clientPaths.market);
           updateMarket();
@@ -1934,6 +1983,26 @@ root.addEventListener('click', async event => {
           renderClientMessagesUi();
           overlay?.querySelector('textarea')?.focus();
           void loadClientMessages();
+        }
+        break;
+      }
+      case 'client-open-msg-notif': {
+        const id = String(target.dataset.id || '').trim();
+        suppressMsgOutsideClose = true;
+        queueMicrotask(() => { suppressMsgOutsideClose = false; });
+        root.querySelector('#notifOverlay')?.classList.remove('open');
+        const overlay = root.querySelector('#msgOverlay');
+        overlay?.classList.add('open');
+        renderClientMessagesUi();
+        overlay?.querySelector('textarea')?.focus();
+        void loadClientMessages();
+        if (id && home) {
+          const existing = clientState.notifications.find(n => String(n.id) === id);
+          if (existing && isNotifUnread(existing, home)) {
+            clientState.notifications = clientState.notifications.map(n => String(n.id) === id ? { ...n, read: true } : n);
+            renderClientNotificationsUi();
+            void api.call('notifications.read', { id, requestId: crypto.randomUUID() }).catch(() => { /* Non-fatal background read. */ });
+          }
         }
         break;
       }
@@ -2089,7 +2158,7 @@ root.addEventListener('click', async event => {
       }
       case 'client': go(adminClientPath(clientNumberOf(visibleRows.get(id)) ?? id)); break;
       case 'client-tab':
-        if (adminClient) go(adminClientPath(adminClient.clientNumber, id === 'messages' && canChat()));
+        if (adminClient) go(adminClientPath(adminClient.clientNumber ?? adminClient.uid, id === 'messages' && canChat()));
         break;
       case 'next': { const current = list(); if (current.next) { current.cursors[current.page + 1] = current.next; current.page++; await render(); } break; }
       case 'previous': if (list().page > 0) { list().page--; await render(); } break;
@@ -2390,7 +2459,7 @@ root.addEventListener('click', event => {
   if (!el.closest('#notifOverlay') && !el.closest('[data-action="client-toggle-notif"]')) {
     root.querySelector('#notifOverlay')?.classList.remove('open');
   }
-  if (!el.closest('#msgOverlay') && !el.closest('[data-action="client-toggle-msgs"]') && !el.closest('[data-action="client-contact-support"]')) {
+  if (!suppressMsgOutsideClose && !el.closest('#msgOverlay') && !el.closest('[data-action="client-toggle-msgs"]') && !el.closest('[data-action="client-contact-support"]') && !el.closest('[data-action="client-open-msg-notif"]')) {
     root.querySelector('#msgOverlay')?.classList.remove('open');
   }
 });
@@ -2544,7 +2613,10 @@ root.addEventListener('submit', async event => {
   showFormStatus(form, 'Working…');
   const started = version;
   try {
-    if (await accountForm(op, values, form)) return;
+    if (await accountForm(op, values, form)) {
+      clearAndroidDraft(form);
+      return;
+    }
     if (op === 'search') {
       window.clearTimeout(searchDebounceTimer);
       await refreshAdminSearch(form.dataset.searchRoute || '', String(values.search || ''));
@@ -2560,17 +2632,23 @@ root.addEventListener('submit', async event => {
         throw new Error('Update Firebase Functions to generate a 2000 Invitation Code.');
       }
       const session = authVersion;
-      const { code } = await api.call<{ code: string }>(op, { kind: card.kind, requestId: form.dataset.operationId ||= crypto.randomUUID() });
+      const { code, fundedInvitationVersion } = await api.call<{ code: string; fundedInvitationVersion?: number }>(op, {
+        kind: card.kind, requestId: form.dataset.operationId ||= crypto.randomUUID(),
+      });
       if (authVersion !== session || !access) return;
       if (funded && !shortFundedCodePattern.test(code) && !legacyFundedCodePattern.test(code)) {
         throw new Error('The server did not return a valid 2000 Invitation Code. Check the Firebase Functions deployment.');
       }
       invitationRevision++;
-      const cached = adminCache.get('overview');
-      if (cached) (cached.data as OverviewData)[card.key] = code;
+      const cached = adminCache.get('overview')?.data as OverviewData | undefined;
+      const superseded = funded && (fundedInvitationVersion ?? 0) < (cached?.fundedInvitationVersion ?? 0);
+      if (!superseded && cached) {
+        cached[card.key] = code;
+        if (funded) cached.fundedInvitationVersion = fundedInvitationVersion;
+      }
       invalidateAdminCache(['audit']);
       if (form.isConnected && panel().open) panel().close();
-      if (route === 'overview') updateInvitationCard(card.kind, code);
+      if (!superseded && route === 'overview') updateInvitationCard(card.kind, code);
       toast(card.title + ' generated.');
       return;
     }
@@ -2607,6 +2685,7 @@ root.addEventListener('submit', async event => {
         requestId: form.dataset.operationId ||= crypto.randomUUID(),
       });
       if (account !== authVersion) return;
+      clearAndroidDraft(form);
       delete form.dataset.operationId;
       if (clientState.depositReferenceNumber.trim() === referenceNumber) {
         clientState.depositReferenceNumber = '';
@@ -2656,6 +2735,7 @@ root.addEventListener('submit', async event => {
         withdrawalPin: pin,
         requestId: form.dataset.operationId ||= crypto.randomUUID(),
       });
+      clearAndroidDraft(form);
       delete form.dataset.operationId;
       clientLoaded.funding = false;
       const updated = await api.call<Home>('home');
@@ -2692,6 +2772,7 @@ root.addEventListener('submit', async event => {
       if (op === 'admin.client.create') params.email = values.email;
     }
     await api.call(op, params);
+    clearAndroidDraft(form);
     if (started !== version) return;
     delete form.dataset.operationId;
     if (op === 'admin.notifications.push') {
@@ -2737,14 +2818,6 @@ root.addEventListener('submit', async event => {
         clientAlert('Success', 'Profile updated successfully.');
         return;
       }
-      if (op === 'funding.cancel') {
-        root.querySelector('#transactionDetailOverlay')?.classList.remove('open');
-        clientLoaded.funding = false;
-        await refreshClientTabData('history', true);
-        void hydrateClientSidebarData();
-        clientAlert('Cancelled', 'Withdrawal request cancelled.');
-        return;
-      }
       await render();
     }
     toast(op === 'trade.place' ? 'Trade placed.' : 'Changes saved.');
@@ -2784,16 +2857,43 @@ document.addEventListener('visibilitychange', () => {
     else void markVisibleChatRead(route, cached.data);
   } else {
     noteClientActivity();
+    if (clientState.activeTab === 'leaderboard') renderClientTabContent('leaderboard');
     if (!syncInitialized || (clientState.activeTrade && clientState.activeTrade.dueAt <= Date.now() + clockOffset)) void silentRefreshUserView();
   }
 });
-window.addEventListener('pagehide', () => {
-  if (admin && person) expireAdminSession();
-  else stop();
+window.addEventListener('pagehide', event => {
+  if (!admin || !event.persisted) {
+    stop();
+    return;
+  }
+  resetWorkspaceSession(null);
+  showStartup(root);
+  root.replaceChildren();
 });
 window.addEventListener('pageshow', event => {
   if (!event.persisted) return;
+  if (admin) {
+    // Recheck the tab's Firebase session and staff access before restoring the workspace.
+    location.reload();
+    return;
+  }
   if (access) void render();
-  else if (!admin) void attachLoginChart();
 });
+if (isAndroidApp) {
+  checkAndroidReleaseWhen(() => !root.inert && !clientState.activeTrade && !clientTradeSubmitting
+    && !root.querySelector('#tradeConfirmOverlay.open'));
+  window.addEventListener('qoption-android-back', event => {
+    const details = panel();
+    if (details?.open) {
+      event.preventDefault();
+      if (!details.querySelector('form[data-busy]')) details.close();
+      return;
+    }
+    const overlay = root.querySelector('#notifOverlay.open, #msgOverlay.open, #tradeConfirmOverlay.open, #alertOverlay.open, #resultOverlay.open');
+    if (overlay) {
+      event.preventDefault();
+      overlay.classList.remove('open');
+    }
+  });
+}
 void start();

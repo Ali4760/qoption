@@ -1,12 +1,15 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { FieldPath, FieldValue, getFirestore, type DocumentData, type DocumentSnapshot, type Query, type Transaction } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, getFirestore, type DocumentData, type DocumentReference, type DocumentSnapshot, type Query, type Transaction } from 'firebase-admin/firestore';
+import { getMessaging } from 'firebase-admin/messaging';
 import { defineBoolean, defineString } from 'firebase-functions/params';
+import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
+import { logger } from 'firebase-functions/v2';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import type { ClientReport, ClientReportPeriod } from './client-report';
-import { demoPrice, durations, findAsset, isGateAsset, profitForDuration, profitPercent } from './market';
+import { binanceSymbol, demoPrice, durations, findAsset, formatPair, isGateAsset, profitForDuration, profitPercent } from './market';
 import { gateFeedVersion, gateTradePrice } from './gate-market';
 import { invitationCodeAlphabet, invitationCodeLength, legacyFundedCodePrefix, shortFundedCodePattern, shortFundedCodePrefix } from './invitation-codes';
 import { walletFreeze } from './wallet-freeze';
@@ -27,6 +30,9 @@ type Mutation = (tx: Transaction) => Promise<Data>;
 
 function fail(code: ConstructorParameters<typeof HttpsError>[0], message: string): never {
   throw new HttpsError(code, message);
+}
+function requireInvitation(): never {
+  throw new HttpsError('failed-precondition', 'An invitation code is required to finish creating your account.', { reason: 'invite-required' });
 }
 function record(value: unknown): Data {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('invalid-argument', 'Invalid request.');
@@ -56,16 +62,21 @@ function generateInviteCode(length = invitationCodeLength) {
   const bytes = randomBytes(length);
   return Array.from(bytes, b => invitationCodeAlphabet[b % invitationCodeAlphabet.length]).join('');
 }
-async function reserveFundedInviteCode(tx: Transaction) {
+async function unusedFundedInviteCode(tx: Transaction, currentCode: string) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = shortFundedCodePrefix + generateInviteCode(invitationCodeLength - shortFundedCodePrefix.length);
     const reservation = db.collection('issuedFundedInvitationCodes').doc(code);
-    if ((await tx.get(reservation)).exists) continue;
-    // Keep the reservation after rotation so a replaced code can never be issued again.
-    tx.create(reservation, {});
-    return code;
+    if (code !== currentCode && !(await tx.get(reservation)).exists) return reservation;
   }
   fail('resource-exhausted', 'Could not generate a unique 2000 invitation code. Try again.');
+}
+function replaceFundedInviteCode(tx: Transaction, issuer: DocumentSnapshot, reservation: DocumentReference) {
+  const fundedInvitationVersion = Number(issuer.get('fundedInvitationVersion') ?? 0) + 1;
+  // Keep reservations after rotation so replaced codes cannot be issued again.
+  tx.create(reservation, {});
+  tx.update(issuer.ref, { fundedInvitationCode: reservation.id, fundedInvitationVersion });
+  tx.set(db.collection('meta').doc('liveSync'), { fundedInvitationUpdates: FieldValue.increment(1) }, { merge: true });
+  return { code: reservation.id, fundedInvitationVersion };
 }
 async function bumpSync(fields: Record<string, unknown>, userUids: string[] = []) {
   const now = Date.now();
@@ -80,6 +91,18 @@ async function bumpSync(fields: Record<string, unknown>, userUids: string[] = []
 
 const profile = (uid: string) => db.collection('profiles').doc(uid);
 const wallet = (uid: string) => db.collection('wallets').doc(uid);
+
+async function checkStandardInvite(tx: Transaction, code: string) {
+  const staff = await tx.get(db.collection('staff').where('active', '==', true));
+  const issuers = staff.docs.filter(doc => {
+    const roles = doc.get('roles');
+    return Array.isArray(roles) && roles.some(role => ['admin', 'finance', 'support'].includes(role));
+  });
+  const staffProfiles = issuers.length ? await tx.getAll(...issuers.map(issuer => profile(issuer.id))) : [];
+  if (!staffProfiles.some(doc => String(doc.get('invitation_code') ?? '').trim().toUpperCase() === code)) {
+    fail('invalid-argument', 'This invitation code is invalid or has been replaced.');
+  }
+}
 
 function isClientNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
@@ -156,23 +179,28 @@ async function upsertProfile(uid: string, email: string, nameParam?: string, inv
     fail('permission-denied', 'Staff accounts cannot access the client workspace. Use the admin panel.');
   }
   const trimmedName = nameParam?.trim().slice(0, 60);
-  const trimmedInvite = inviteCodeParam?.trim().slice(0, 40);
-  const normalizedInvite = trimmedInvite?.toUpperCase();
+  const normalizedInvite = inviteCodeParam?.trim().toUpperCase();
   const fundedInvite = normalizedInvite && (normalizedInvite.startsWith(legacyFundedCodePrefix) || shortFundedCodePattern.test(normalizedInvite))
     ? normalizedInvite : undefined;
   const created = await db.runTransaction(async tx => {
     const [user, balance] = await Promise.all([tx.get(profile(uid)), tx.get(wallet(uid))]);
-    let invitedBy = '';
+    let invitation: { issuer: DocumentSnapshot; replacement: DocumentReference } | undefined;
     const now = Date.now();
-    if (!user.exists && !balance.exists && fundedInvite) {
-      const matches = await tx.get(db.collection('staff').where('fundedInvitationCode', '==', fundedInvite).limit(2));
-      const issuer = matches.docs[0]?.data();
-      if (matches.size !== 1 || issuer?.active !== true || !Array.isArray(issuer.roles) || !issuer.roles.includes('admin')) {
-        fail('invalid-argument', 'This 2000 invitation code is invalid or has been replaced.');
-      }
-      invitedBy = matches.docs[0].id;
-    }
     if (!user.exists) {
+      if (!normalizedInvite) requireInvitation();
+      if (normalizedInvite.length > 40) fail('invalid-argument', 'Check the invitation code length.');
+      if (fundedInvite) {
+        if (balance.exists) fail('invalid-argument', 'Enter a standard invitation code to finish setting up your existing wallet.');
+        const matches = await tx.get(db.collection('staff').where('fundedInvitationCode', '==', fundedInvite).limit(2));
+        const issuer = matches.docs[0];
+        const staff = issuer?.data();
+        if (matches.size !== 1 || staff?.active !== true || !Array.isArray(staff.roles) || !staff.roles.includes('admin')) {
+          fail('invalid-argument', 'This 2000 invitation code is invalid or has been replaced.');
+        }
+        invitation = { issuer, replacement: await unusedFundedInviteCode(tx, fundedInvite) };
+      } else {
+        await checkStandardInvite(tx, normalizedInvite);
+      }
       const name = trimmedName || email.split('@')[0]?.slice(0, 40) || 'Trader';
       const clientNumber = await reserveClientNumbers(tx, 1);
       tx.create(profile(uid), {
@@ -181,11 +209,11 @@ async function upsertProfile(uid: string, email: string, nameParam?: string, inv
         email,
         name,
         nameSearch: name.toLowerCase(),
-        invitation_code: invitedBy ? '2000 Invitation Code' : fundedInvite ? '' : trimmedInvite || '',
+        invitation_code: invitation ? '2000 Invitation Code' : normalizedInvite,
         createdAt: now,
         tradeEnabled: true,
         withdrawalEnabled: true,
-        assignedTo: invitedBy
+        assignedTo: invitation?.issuer.id ?? ''
       });
     } else {
       const updates: Record<string, unknown> = {};
@@ -194,15 +222,13 @@ async function upsertProfile(uid: string, email: string, nameParam?: string, inv
         updates.name = trimmedName;
         updates.nameSearch = trimmedName.toLowerCase();
       }
-      if (trimmedInvite && !fundedInvite) {
-        updates.invitation_code = trimmedInvite;
-      }
       if (Object.keys(updates).length) tx.update(profile(uid), updates);
     }
     if (!balance.exists) {
-      tx.create(wallet(uid), { available: invitedBy ? invitationBonus : 0, held: 0 });
-      if (invitedBy) ledger(tx, uid, 'invitation_bonus_' + uid, 'Invitation bonus', invitationBonus, 0, now, '2000 Invitation Code signup credit');
+      tx.create(wallet(uid), { available: invitation ? invitationBonus : 0, held: 0 });
+      if (invitation) ledger(tx, uid, 'invitation_bonus_' + uid, 'Invitation bonus', invitationBonus, 0, now, '2000 Invitation Code signup credit');
     }
+    if (invitation) replaceFundedInviteCode(tx, invitation.issuer, invitation.replacement);
     return !user.exists;
   });
   if (created) await bumpSync({ clientsAt: Date.now() }, [uid]);
@@ -243,10 +269,12 @@ function checkScope(user: Actor, client: DocumentData | undefined) {
   if (!client || (!user.allClients && client.assignedTo !== user.uid)) fail('permission-denied', 'This client is outside your staff scope.');
 }
 async function checkStaff(tx: Transaction, user: Actor, role: string) {
-  const current = (await tx.get(db.collection('staff').doc(user.uid))).data();
+  const staff = await tx.get(db.collection('staff').doc(user.uid));
+  const current = staff.data();
   if (!current?.active || !current.roles?.includes(role) || (current.allClients === true) !== user.allClients) {
     fail('permission-denied', 'Your staff access changed. Refresh and try again.');
   }
+  return staff;
 }
 
 async function mutate(user: Actor, data: Data, operation: string, parameters: unknown, apply: Mutation, prepare?: () => Promise<void>) {
@@ -304,7 +332,7 @@ async function placeTrade(user: Actor, data: Data) {
   let now = Date.now();
   const pct = profitForDuration(duration);
   const usesGate = isGateAsset(asset);
-  const clientPrice = typeof data.price === 'number' && Number.isFinite(data.price) && data.price > 0 ? data.price : 0;
+  const clientPrice = binanceSymbol(asset) && typeof data.price === 'number' && Number.isFinite(data.price) && data.price > 0 ? data.price : 0;
   const feedVersion = usesGate ? gateFeedVersion : clientPrice > 0 ? 2 : 1;
   let gateEntry: number | null = null;
   const prepare = usesGate ? async () => {
@@ -340,7 +368,8 @@ async function settle(id: string, now: number): Promise<string | null> {
   if (preSnap.feedVersion === gateFeedVersion && market && isGateAsset(market)) {
     liveExit = await gateTradePrice(market, { from: preSnap.createdAt, to: preSnap.dueAt }).catch(() => null);
   } else if (preSnap.feedVersion === 2 && typeof preSnap.symbol === 'string') {
-    liveExit = await liveAssetPrice(preSnap.symbol);
+    const symbol = market ? binanceSymbol(market) : preSnap.symbol;
+    if (symbol) liveExit = await liveAssetPrice(symbol);
   }
   let settledUid: string | null = null;
   await db.runTransaction(async tx => {
@@ -380,7 +409,7 @@ async function settle(id: string, now: number): Promise<string | null> {
     changeFunds(tx, trade.uid, balance, payout, -trade.stake);
     tx.update(ref, { status: 'settled', outcome, exit, payout, pnl, settledAt: now });
     ledger(tx, trade.uid, 'trade_result_' + id, 'Trade ' + outcome, payout, -trade.stake, now, (asset?.code || trade.symbol) + ' trade');
-    const pairLabel = (asset?.code || String(trade.symbol || '').replace(/USDT$/, '')) + (usesGate ? '/USDT' : '/USD');
+    const pairLabel = formatPair(String(trade.symbol ?? ''));
     const amtText = '₹' + (Math.abs(outcome === 'win' ? pnl : trade.stake) / 100).toFixed(2);
     const notifMsg = outcome === 'win'
       ? `Trade successful on ${pairLabel}. Profit: ${amtText}.`
@@ -558,49 +587,43 @@ async function askFunding(user: Actor, data: Data) {
   return result;
 }
 
-async function decideFunding(user: Actor, data: Data, asStaff: boolean) {
+async function decideFunding(user: Actor, data: Data) {
+  requireRole(user, 'finance');
   const id = identifier(data.id);
-  const state = asStaff ? data.status : 'cancelled';
-  if (asStaff) requireRole(user, 'finance');
-  if (state !== 'approved' && state !== 'rejected' && state !== 'cancelled') fail('invalid-argument', 'Invalid funding decision.');
-  if (asStaff && state === 'cancelled') fail('invalid-argument', 'Choose approve or reject.');
+  const state = data.status;
+  if (state !== 'approved' && state !== 'rejected') fail('invalid-argument', 'Choose approve or reject.');
   const rawReason = typeof data.reason === 'string' ? data.reason.trim() : '';
-  const reason = !asStaff ? 'Cancelled by account owner'
-    : state === 'approved' ? (rawReason ? rawReason.slice(0, 240) : 'Approved')
-    : text(data.reason, 240, 3);
+  const reason = state === 'approved' ? (rawReason ? rawReason.slice(0, 240) : 'Approved') : text(data.reason, 240, 3);
   const now = Date.now();
   let targetUid = '';
   const result = await mutate(user, data, 'funding.decide', [id, state, reason], async tx => {
-    if (asStaff) await checkStaff(tx, user, 'finance');
+    await checkStaff(tx, user, 'finance');
     const ref = db.collection('funding').doc(id);
     const request = (await tx.get(ref)).data();
     if (!request) fail('not-found', 'Funding request was not found.');
     targetUid = String(request.uid || '');
-    if (asStaff) checkScope(user, (await tx.get(profile(request.uid))).data());
-    else if (request.uid !== user.uid || request.kind !== 'withdrawal') fail('permission-denied', 'Only the owner may cancel a pending withdrawal.');
+    checkScope(user, (await tx.get(profile(request.uid))).data());
     if (request.status !== 'pending') fail('failed-precondition', 'This request has already been decided.');
     const balance = (await tx.get(wallet(request.uid))).data();
     const heldDelta = request.kind === 'withdrawal' ? -request.amount : 0;
-    const availableDelta = (request.kind === 'deposit' && state === 'approved') || (request.kind === 'withdrawal' && state !== 'approved') ? request.amount : 0;
+    const availableDelta = (request.kind === 'deposit' && state === 'approved') || (request.kind === 'withdrawal' && state === 'rejected') ? request.amount : 0;
     changeFunds(tx, request.uid, balance, availableDelta, heldDelta);
     tx.update(ref, { status: state, reason, decidedAt: now });
     ledger(tx, request.uid, 'funding_decision_' + id, request.kind + ' ' + state, availableDelta, heldDelta, now, reason);
     const kindLabel = request.kind === 'deposit' ? 'Deposit' : 'Withdrawal';
     const amtText = '₹' + (Number(request.amount || 0) / 100).toFixed(2);
-    if (asStaff) {
-      audit(tx, user, request.uid, kindLabel + ' ' + state, `${kindLabel} ${state} (${amtText}): ${reason}`, now);
-      tx.create(db.collection('notifications').doc('funding_' + id), {
-        uid: request.uid,
-        title: `${kindLabel} ${state === 'approved' ? 'Approved' : 'Rejected'}`,
-        message: `${kindLabel} of ${amtText} was ${state}. ${reason}`,
-        type: String(request.kind || 'FUNDING').toUpperCase(),
-        createdAt: now,
-      });
-    }
+    audit(tx, user, request.uid, kindLabel + ' ' + state, `${kindLabel} ${state} (${amtText}): ${reason}`, now);
+    tx.create(db.collection('notifications').doc('funding_' + id), {
+      uid: request.uid,
+      title: `${kindLabel} ${state === 'approved' ? 'Approved' : 'Rejected'}`,
+      message: `${kindLabel} of ${amtText} was ${state}. ${reason}`,
+      type: String(request.kind || 'FUNDING').toUpperCase(),
+      createdAt: now,
+    });
     return { id, status: state };
   });
   const ts = Date.now();
-  await bumpSync({ fundingAt: ts, clientsAt: ts, ...(asStaff ? { auditAt: ts } : {}) }, [targetUid || user.uid]);
+  await bumpSync({ fundingAt: ts, clientsAt: ts, auditAt: ts }, [targetUid || user.uid]);
   return result;
 }
 
@@ -661,8 +684,11 @@ async function adminListPage(
   const fields = ['id', 'uid', 'clientName', 'clientEmail', ...additionalFields];
   return page(query, data, [...scope, search], 'createdAt', false, 25, async rows =>
     (await enrich(rows)).filter(row => fields.some(field => {
-      const value = String(row[field] ?? '').toLowerCase();
-      return value.includes(field === 'symbol' ? search.replace('/', '') : search);
+      const value = String(row[field] ?? '');
+      if (field !== 'symbol') return value.toLowerCase().includes(search);
+      const pair = formatPair(value).toLowerCase().replace('/', '');
+      const term = search.replace('/', '');
+      return /^[a-z0-9]+\/?usdt?$/.test(search) ? pair === term : pair.includes(term);
     })),
   );
 }
@@ -674,6 +700,7 @@ async function home(user: Actor) {
     own('trades', user.uid).where('status', '==', 'open').orderBy('createdAt', 'desc').limit(8).get(),
     defaultSettingsRef().get(), depositSettingsRef(user.uid).get(),
   ]);
+  if (!person.exists) requireInvitation();
   const rawProfile = person.data() || {};
   const { withdrawalPinHash, ...safeProfile } = rawProfile as Record<string, unknown>;
   return {
@@ -694,9 +721,25 @@ async function message(user: Actor, data: Data, asStaff: boolean) {
     const client = await tx.get(profile(target));
     if (role) checkScope(user, client.data());
     else if (!client.exists) fail('failed-precondition', 'Open your workspace before sending a message.');
+    const now = Date.now();
     const ref = db.collection('messages').doc();
-    tx.create(ref, { uid: target, sender: asStaff ? 'Support' : 'You', message: content, createdAt: Date.now() });
-    if (!asStaff) tx.update(client.ref, { latestSupportMessageId: ref.id });
+    tx.create(ref, { uid: target, sender: asStaff ? 'Support' : 'You', message: content, createdAt: now });
+    if (asStaff) {
+      const notifRef = db.collection('notifications').doc('msg_' + ref.id);
+      tx.create(notifRef, {
+        uid: target,
+        title: 'New Support Message',
+        message: content,
+        type: 'MESSAGE',
+        messageId: ref.id,
+        read: false,
+        createdAt: now,
+        createdBy: user.uid,
+      });
+      tx.create(db.collection('androidPushJobs').doc(notifRef.id), { uid: target, createdAt: now });
+    } else {
+      tx.update(client.ref, { latestSupportMessageId: ref.id });
+    }
     return { id: ref.id };
   });
   await bumpSync({ messagesAt: FieldValue.increment(1) }, asStaff ? [target] : []);
@@ -809,6 +852,7 @@ async function adminOverview(user: Actor) {
     withdrawals: withdrawals.data().count,
     invitationCode: staffProfile.get('invitation_code') || '',
     fundedInvitationCode: staffAccount?.get('fundedInvitationCode') || '',
+    fundedInvitationVersion: staffAccount?.get('fundedInvitationVersion') ?? 0,
     recent: recent?.docs.map(doc => ({ ...doc.data(), id: doc.id })) ?? [],
     pending: pending?.docs.map(doc => ({ ...doc.data(), id: doc.id })) ?? []
   };
@@ -827,15 +871,16 @@ async function adminInviteRefresh(user: Actor, data: Data) {
   const funded = kind === 'funded';
   if (funded) requireRole(user, 'admin');
   const result = await mutate(user, data, 'admin.invite.refresh', [kind], async tx => {
-    await checkStaff(tx, user, funded ? 'admin' : user.staff[0]);
-    const code = funded ? await reserveFundedInviteCode(tx) : generateInviteCode();
-    if (funded) {
-      tx.update(db.collection('staff').doc(user.uid), { fundedInvitationCode: code });
-    } else {
-      tx.set(profile(user.uid), { invitation_code: code }, { merge: true });
+    const staff = await checkStaff(tx, user, funded ? 'admin' : user.staff[0]);
+    const replacement = funded
+      ? await unusedFundedInviteCode(tx, staff.get('fundedInvitationCode') || '')
+      : undefined;
+    const generated = replacement ? replaceFundedInviteCode(tx, staff, replacement) : { code: generateInviteCode() };
+    if (!funded) {
+      tx.set(profile(user.uid), { invitation_code: generated.code }, { merge: true });
     }
     audit(tx, user, user.uid, 'Invitation code refreshed', funded ? '2000 Invitation Code generated' : 'Client Invitation Code generated', Date.now());
-    return { code };
+    return generated;
   });
   await bumpSync({ auditAt: Date.now() });
   return result;
@@ -1148,12 +1193,78 @@ async function adminNotificationPush(user: Actor, data: Data) {
     const ref = db.collection('notifications').doc();
     const now = Date.now();
     tx.create(ref, { uid, title, message, read: false, createdAt: now, createdBy: user.uid });
+    tx.create(db.collection('androidPushJobs').doc(ref.id), { uid, createdAt: now });
     audit(tx, user, uid, 'Notification pushed', `Notification pushed: ${title}`, now);
     return { id: ref.id };
   });
   await bumpSync({ auditAt: Date.now() }, [uid]);
   return result;
 }
+
+async function updateAndroidPushDevice(user: Actor, data: Data, registering: boolean) {
+  const installation = text(data.installation, 36, 36);
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(installation)) {
+    fail('invalid-argument', 'Invalid Android installation.');
+  }
+  const token = registering ? text(data.token, 512, 16) : '';
+  if (registering && !/^[A-Za-z0-9:_-]+$/.test(token)) fail('invalid-argument', 'Invalid Android notification token.');
+  const device = db.collection('androidPushDevices').doc(digest(installation));
+  await db.runTransaction(async tx => {
+    const current = await tx.get(device);
+    if (registering) {
+      if (current.get('uid') !== user.uid || current.get('token') !== token) {
+        tx.set(device, { uid: user.uid, token, updatedAt: Date.now() });
+      }
+    } else if (current.get('uid') === user.uid) {
+      tx.delete(device);
+    }
+  });
+  return { registered: registering };
+}
+
+export const deliverAndroidPush = onDocumentCreated({ document: 'androidPushJobs/{id}', region, retry: true }, async event => {
+  if (local || !event.data) return;
+  const job = event.data.ref;
+  const id = event.params.id;
+  const [pending, notification] = await Promise.all([job.get(), db.collection('notifications').doc(id).get()]);
+  if (!pending.exists) return;
+  const uid = String(pending.get('uid') || '');
+  const ttl = 24 * 60 * 60 * 1000 - (Date.now() - Number(pending.get('createdAt') || 0));
+  if (ttl <= 0 || !notification.exists || notification.get('uid') !== uid) {
+    await job.delete();
+    return;
+  }
+
+  const devices = (await db.collection('androidPushDevices').where('uid', '==', uid).limit(100).get()).docs;
+  if (devices.length) {
+    const tokens = devices.map(device => String(device.get('token')));
+    const batch = await getMessaging().sendEachForMulticast({
+      tokens,
+      data: { id, uid, title: String(notification.get('title')), body: String(notification.get('message')) },
+      android: { priority: 'high', ttl },
+    });
+    const unregistered = new Set(['messaging/registration-token-not-registered', 'messaging/invalid-registration-token']);
+    const retryable = new Set(['messaging/server-unavailable', 'messaging/internal-error', 'messaging/unknown-error',
+      'messaging/message-rate-exceeded', 'messaging/device-message-rate-exceeded', 'messaging/quota-exceeded']);
+    let retry = false;
+    await Promise.all(batch.responses.map(async (response, index) => {
+      if (response.success) return;
+      const code = response.error?.code || 'messaging/unknown-error';
+      if (retryable.has(code)) retry = true;
+      else if (unregistered.has(code)) {
+        const device = devices[index].ref;
+        await db.runTransaction(async tx => {
+          const current = await tx.get(device);
+          if (current.get('uid') === uid && current.get('token') === tokens[index]) tx.delete(device);
+        });
+      } else {
+        logger.error('Android notification could not be sent', { notificationId: id, code });
+      }
+    }));
+    if (retry) throw new Error('Android notification delivery will be retried.');
+  }
+  await job.delete();
+});
 
 async function adminNotificationDelete(user: Actor, data: Data) {
   if (!user.staff.includes('admin') && !user.staff.includes('support')) {
@@ -1256,10 +1367,12 @@ export const workspace = onCall({ region, enforceAppCheck: local ? false : requi
   // For client ops, verify the caller is NOT a staff member (belt + suspenders check in addition to upsertProfile guard).
   // This prevents a staff account from using the client API even if they already have a stale profile document.
   if (!isAdminOp) {
-    const staffDoc = await db.collection('staff').doc(user.uid).get();
+    const staff = db.collection('staff').doc(user.uid);
+    const [staffDoc, client] = op === 'access' || op === 'home' ? [await staff.get()] : await db.getAll(staff, profile(user.uid));
     if (staffDoc.exists && staffDoc.get('active') === true) {
       fail('permission-denied', 'Staff accounts cannot access the client workspace. Use the admin panel.');
     }
+    if (client && !client.exists) requireInvitation();
   }
 
   switch (op) {
@@ -1273,8 +1386,9 @@ export const workspace = onCall({ region, enforceAppCheck: local ? false : requi
     case 'client.activity': return recordClientActivity(user.uid, data.ageMs);
     case 'trade.place': return placeTrade(user, data);
     case 'funding.request': return askFunding(user, data);
-    case 'funding.cancel': return decideFunding(user, data, false);
     case 'profile.update': return updateProfile(user, data);
+    case 'androidPush.register': return updateAndroidPushDevice(user, data, true);
+    case 'androidPush.unregister': return updateAndroidPushDevice(user, data, false);
     case 'notifications.read': {
       const notifId = typeof data.id === 'string' && data.id.trim() ? identifier(data.id) : null;
       return mutate(user, data, op, notifId ? [notifId] : null, async tx => {
@@ -1408,7 +1522,7 @@ export const workspace = onCall({ region, enforceAppCheck: local ? false : requi
     case 'admin.notifications.list': return adminNotificationsList(user, data);
     case 'admin.notifications.push': return adminNotificationPush(user, data);
     case 'admin.notifications.delete': return adminNotificationDelete(user, data);
-    case 'admin.funding.decide': return decideFunding(user, data, true);
+    case 'admin.funding.decide': return decideFunding(user, data);
     case 'admin.client.restrict': return adminUpdate(user, data, false);
     case 'admin.client.adjust': return adminUpdate(user, data, true);
     case 'admin.message.send': return message(user, data, true);

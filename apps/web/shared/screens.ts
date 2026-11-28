@@ -1,4 +1,5 @@
 import logoUrl from '../assets/qoption-logo.png';
+import { formatPair } from '../../../functions/src/market';
 import { actionButton, amountField, blank, credits, dateTime, esc, formStatus, label, recordReference, section, state, table, type Row, type Wallet } from './view';
 
 export const userNavGroups = [
@@ -48,7 +49,7 @@ export const adminNavGroups = [
   ] },
 ];
 export const adminNav = adminNavGroups.flatMap(group => group.links);
-export const pair = (value: unknown) => esc(String(value || '').replace(/USDT$/, '/USDT'));
+export const pair = (value: unknown) => esc(formatPair(String(value ?? '')));
 export const chartFrames = ['1m', '5m', '15m', '1h', '4h', '1d'];
 export const brandContent = '<img class="brand-logo" src="' + logoUrl + '" width="40" height="40" alt=""><span class="brand-wordmark">Option</span>';
 export const brand = '<div class="brand" role="img" aria-label="Qoption">' + brandContent + '</div>';
@@ -91,9 +92,16 @@ export function walletForms(balance: Wallet, withdrawalEnabled: boolean) {
 }
 
 export function messageThread(rows: Row[], uid = '') {
-  return rows.length ? '<div class="messages">' + [...rows].reverse().map(row => '<div class="message"><small>' + esc(uid && row.sender === 'You' ? 'Client' : row.sender) +
-    ' · ' + dateTime(row.createdAt) + '</small><p>' + esc(row.id === 'demo-welcome' && row.sender === 'Support' && row.message === 'Welcome to your demo workspace. Contact us here if you need help exploring it.'
-      ? 'Welcome to your trading workspace. Contact us here if you need support.' : row.message) + '</p></div>').join('') + '</div>' : blank('No messages yet', 'Start a conversation below.');
+  if (!rows.length) return blank('No messages yet', 'Start a conversation below.');
+  return '<div class="messages">' + [...rows].reverse().map(row => {
+    const fromSupport = row.sender === 'Support';
+    const side = uid ? (fromSupport ? ' message-support' : ' message-client') : '';
+    const sender = uid && row.sender === 'You' ? 'Client' : row.sender;
+    const text = row.id === 'demo-welcome' && fromSupport && row.message === 'Welcome to your demo workspace. Contact us here if you need help exploring it.'
+      ? 'Welcome to your trading workspace. Contact us here if you need support.' : row.message;
+    return '<div class="message' + side + '"><small>' + esc(sender) + ' · ' + dateTime(row.createdAt) +
+      '</small><p>' + esc(text) + '</p></div>';
+  }).join('') + '</div>';
 }
 
 export function messages(rows: Row[], uid = '') {

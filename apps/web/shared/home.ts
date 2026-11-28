@@ -4,12 +4,12 @@ import './home.css';
 import { finishStartup } from './startup';
 import { assets, type Asset } from '../../../functions/src/market';
 import { formatPrice, mountChart, timeframes, type ChartMode } from './canvas-chart';
-import { coinIcon, coinLogoUrls } from './coin-icons';
+import { coinIcon } from './coin-icons';
 
 type Quote = { last: number; open: number; high: number; change: number };
 type QuoteRow = { symbol: string; lastPrice?: string; openPrice?: string; highPrice?: string; priceChangePercent?: string };
-const watchlist = assets.filter(asset => asset.code === 'BTC' || asset.code === 'ETH' || asset.code === 'XRP');
-const watchlistSymbols = new Set<string>(watchlist.map(asset => asset.symbol));
+const watchlistSymbols = new Set<string>(['BTCUSDT', 'ETHUSDT', 'XRPUSDT']);
+const watchlist = assets.filter(asset => watchlistSymbols.has(asset.symbol));
 
 const list = document.querySelector<HTMLElement>('#home-market-list')!;
 const status = document.querySelector<HTMLElement>('#home-quote-status')!;
@@ -17,7 +17,6 @@ const feedStatus = document.querySelector<HTMLElement>('#home-feed-status')!;
 const canvas = document.querySelector<HTMLCanvasElement>('#home-market-chart')!;
 const pairName = document.querySelector<HTMLElement>('#home-market-title')!;
 const marketName = document.querySelector<HTMLElement>('#home-market-name')!;
-const marketLogo = document.querySelector<HTMLImageElement>('#home-market-logo')!;
 const latest = document.querySelector<HTMLElement>('#home-live-price')!;
 const open = document.querySelector<HTMLElement>('#home-open')!;
 const high = document.querySelector<HTMLElement>('#home-high')!;
@@ -69,7 +68,6 @@ function chooseMarket(asset: Asset) {
   current = asset;
   pairName.textContent = current.code + '/USDT';
   marketName.textContent = current.name;
-  marketLogo.src = coinLogoUrls[current.code];
   updateChartLabel();
   const price = quotes.get(current.symbol)?.last;
   latest.textContent = price !== undefined ? formatPrice(price) : '—';

@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Qoption</string>
+    <string name="alerts_channel">Qoption notifications</string>
+    <color name="app_background">#0A101D</color>
+    <color name="icon_background">#E4EFFC</color>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/app_background</item>
+        <item name="android:colorAccent">#79B8FF</item>
+        <item name="android:statusBarColor">@color/app_background</item>
+        <item name="android:navigationBarColor">@color/app_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

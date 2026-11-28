@@ -57,12 +57,12 @@
             </label>
             <p id="register-password-hint" class="register-hint">Use at least 6 characters.</p>
           </div>
-          <label for="inviteCode"><span>Invitation code <small>Optional</small></span>
-            <input id="inviteCode" name="inviteCode" autocomplete="off" maxlength="40" placeholder="Enter a code if you have one">
+          <label for="inviteCode"><span>Invitation code <span class="register-required" aria-hidden="true">*</span></span>
+            <input id="inviteCode" name="inviteCode" autocomplete="off" maxlength="40" placeholder="Enter your invitation code" required>
           </label>
           <label class="register-check" for="terms">
-            <input type="checkbox" id="terms" required>
-            <span>I confirm I am 18 or older and agree to the platform trading terms.</span>
+            <input type="checkbox" id="terms" checked required>
+            <span>I agree to the platform trading terms.</span>
           </label>
         </fieldset>
         <p class="register-status" id="registerStatus" role="status"></p>

@@ -1,8 +1,12 @@
 import { resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { defineConfig, type PreviewServer, type ViteDevServer } from 'vite';
 import firebaseConfig from './firebase.json';
 
 const root = resolve(import.meta.dirname, 'apps/web');
+const htmlEntries = ['index.html', 'login.html', 'faq.html', 'register.html', 'advin.html', '404.html'];
+const release = randomUUID();
 const workspaceRewrites = firebaseConfig.hosting.rewrites.flatMap(({ regex, destination }) =>
   regex && (destination === '/login.html' || destination === '/advin.html')
     ? [{ pattern: new RegExp(regex), destination }]
@@ -18,19 +22,45 @@ function serveWorkspaceRoutes(server: ViteDevServer | PreviewServer) {
     }
     next();
   });
+  return () => {
+    server.middlewares.use(async (req, res, next) => {
+      if (!req.url || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
+      const accept = req.headers.accept;
+      if (accept && !accept.includes('text/html') && !accept.includes('*/*')) return next();
+      const { pathname } = new URL(req.url, 'http://localhost');
+      if (htmlEntries.includes(pathname.slice(1))) return next();
+
+      try {
+        const dev = 'transformIndexHtml' in server;
+        const directory = dev ? root : resolve(root, server.config.build.outDir);
+        const page = await readFile(resolve(directory, '404.html'), 'utf8');
+        const html = dev ? await server.transformIndexHtml('/404.html', page, req.url) : page;
+        res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(req.method === 'HEAD' ? undefined : html);
+      } catch (error) { next(error); }
+    });
+  };
 }
 
 export default defineConfig({
   root,
+  appType: 'mpa',
   envDir: import.meta.dirname,
   plugins: [{
     name: 'workspace-routes',
     configureServer: serveWorkspaceRoutes,
     configurePreviewServer: serveWorkspaceRoutes,
+  }, {
+    name: 'qoption-release',
+    apply: 'build',
+    transformIndexHtml: () => [{ tag: 'meta', attrs: { name: 'qoption-release', content: release }, injectTo: 'head' }],
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: 'qoption-release.json', source: JSON.stringify({ release }) });
+    },
   }],
   build: {
     outDir: resolve(import.meta.dirname, 'dist'),
     emptyOutDir: true,
-    rollupOptions: { input: [resolve(root, 'index.html'), resolve(root, 'login.html'), resolve(root, 'faq.html'), resolve(root, 'register.html'), resolve(root, 'advin.html')] },
+    rollupOptions: { input: htmlEntries.map(file => resolve(root, file)) },
   },
 });

@@ -1,6 +1,7 @@
 import logoUrl from '../assets/qoption-logo.png';
+import { exportAndroidCsv, isAndroidApp } from './android';
 import type { ChartMode } from './canvas-chart';
-import { assets, demoPrice, findAsset, isGateAsset, type Asset } from '../../../functions/src/market';
+import { assets, binanceSymbol, demoPrice, findAsset, formatPair, isGateAsset, type Asset } from '../../../functions/src/market';
 import { walletFreeze } from '../../../functions/src/wallet-freeze';
 import { minimumWithdrawalReputation, withdrawalReputationWarning } from '../../../functions/src/withdrawal-reputation';
 import { dateTime, errorMessage, esc, type Home, type Page, type Row } from './view';
@@ -88,15 +89,11 @@ export function clientWithdrawalRestriction(home: Home) {
   return '';
 }
 
-export const formatPair = (sym: string) => {
-  const asset = findAsset(sym);
-  return sym.replace(/USDT$/, asset && isGateAsset(asset) ? '/USDT' : '/USD');
-};
-
-export function renderTradeAssetSelector(code: Asset['code']) {
-  const isBitcoin = code === 'BTC';
-  return tradeCoinIcon(code, isBitcoin ? 14 : 20) +
-    `<span id="headerAsset">${isBitcoin ? 'BT...' : esc(code)}</span>` + clientIcons.chevronDown;
+export function renderTradeAssetSelector(asset: Asset) {
+  const isBitcoin = asset.code === 'BTC';
+  const label = asset.symbol.includes('/') ? formatPair(asset.symbol) : isBitcoin ? 'BT...' : asset.code;
+  return tradeCoinIcon(asset.code, isBitcoin ? 14 : 20) +
+    `<span id="headerAsset">${esc(label)}</span>` + clientIcons.chevronDown;
 }
 
 export function renderTradePair(symbol: string, size = 18) {
@@ -274,7 +271,6 @@ export type ClientState = {
   messages: Row[];
   fundingRows: Row[];
   tradeRows: Row[];
-  leaderboardRows: { rank: number; name: string; profit: number; roi: number; trades: number }[];
   pendingTrade: { dir: 'up' | 'down'; amount: number; dur: number; profit: number } | null;
   activeTrade: { id: string; symbol: string; direction: string; stake: number; dueAt: number; profitPercent: number; entry: number } | null;
   lastSettledAlertId: string;
@@ -293,32 +289,44 @@ export function clientChartPresentation(mode: ClientState['chartMode'], asset: A
   const nextMode = mode === 'candles' ? 'line' : 'candles';
   const chartType = clientChartTypes[mode];
   const nextType = clientChartTypes[nextMode];
+  const marketLabel = isGateAsset(asset) ? asset.name + ' · Gate spot' : binanceSymbol(asset) ? 'Live market' : 'Simulated market';
   return {
     nextMode,
-    subtitle: `${isGateAsset(asset) ? asset.name + ' · Gate spot' : 'Live market'} · ${chartType.label}`,
-    canvasLabel: `Live market ${chartType.label.toLowerCase()}`,
+    subtitle: `${marketLabel} · ${chartType.label}`,
+    canvasLabel: `${marketLabel} ${chartType.label.toLowerCase()}`,
     toggleLabel: `Switch to ${nextType.label.toLowerCase()}`,
     toggleIcon: nextType.icon,
   } as const;
 }
 
-export function createLeaderboardData() {
-  const names = [
-    'Virat K', 'Sai Iyer', 'Rishabh P', 'Nisha Kapoor', 'Shreyas I', 'Priya Sharma',
-    'Aarav Sharma', 'Vivaan Patel', 'Aditya Singh', 'Vihaan Gupta', 'Arjun Verma', 'Reyansh Mehta',
-    'Krishna Nair', 'Ishaan Kapoor', 'Kabir Malhotra', 'Rohan Chawla', 'Ananya Gupta', 'Diya Iyer',
-    'Aisha Khan', 'Vikram Das',
-  ];
-  const baseProfits = [236964, 234675, 231713, 227406, 223048, 220124, 211450, 198320, 185900, 174200, 162840, 151300, 144720, 136900, 125400, 114850, 103200, 96400, 88900, 79500];
-  const rois = [56.4, 78.1, 51.8, 51.4, 75.9, 57.2, 64.0, 49.5, 61.2, 53.8, 47.9, 68.3, 44.1, 58.6, 50.2, 46.7, 55.4, 42.9, 61.8, 48.0];
-  const counts = [30, 88, 20, 45, 28, 89, 52, 61, 39, 44, 33, 41, 27, 36, 48, 29, 31, 25, 34, 22];
-  return names.map((name, idx) => ({
-    rank: idx + 1,
-    name,
-    profit: baseProfits[idx],
-    roi: rois[idx],
-    trades: counts[idx],
-  }));
+export const LEADERBOARD_ROTATION_MS = 6 * 60 * 60 * 1000;
+
+function createLeaderboardData(period: number) {
+  // Seed each rotation so reloading within a period shows the same simulated results.
+  let seed = period >>> 0;
+  const randomInt = (max: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor(seed / 0x100000000 * max);
+  };
+  const firstNames = period % 2 === 0
+    ? ['Aarav', 'Abhay', 'Aditi', 'Aisha', 'Amrita', 'Ananya', 'Arjun', 'Diya', 'Esha', 'Ishaan', 'Kabir', 'Kavya',
+      'Leela', 'Maya', 'Nikhil', 'Pooja', 'Rahul', 'Rhea', 'Rohan', 'Sana', 'Tanya', 'Ved', 'Vihaan', 'Zoya']
+    : ['Aditya', 'Aman', 'Avni', 'Dev', 'Farah', 'Ira', 'Jai', 'Karan', 'Kiara', 'Meera', 'Neel', 'Nisha',
+      'Omar', 'Pari', 'Priya', 'Reyansh', 'Ritika', 'Sahil', 'Samir', 'Siya', 'Tara', 'Varun', 'Vikram', 'Vivaan'];
+  const lastNames = ['Bhat', 'Chawla', 'Das', 'Desai', 'Gupta', 'Iyer', 'Joshi', 'Kapoor', 'Khan', 'Mehta',
+    'Nair', 'Patel', 'Rao', 'Shah', 'Singh', 'Verma'];
+
+  for (let i = firstNames.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [firstNames[i], firstNames[j]] = [firstNames[j], firstNames[i]];
+  }
+
+  return firstNames.slice(0, 20).map(firstName => ({
+    name: `${firstName} ${lastNames[randomInt(lastNames.length)]}`,
+    profit: 75_000 + randomInt(165_001),
+    roi: (420 + randomInt(381)) / 10,
+    trades: 20 + randomInt(71),
+  })).sort((a, b) => b.profit - a.profit).map((row, index) => ({ ...row, rank: index + 1 }));
 }
 
 export function buildClientShellHtml(home: Home, state: ClientState) {
@@ -336,8 +344,8 @@ export function buildClientShellHtml(home: Home, state: ClientState) {
       </div>
 
       <div class="top-right-controls">
-        <button type="button" class="asset-btn asset-btn-desk" data-action="client-toggle-assets" aria-label="Choose asset">
-          ${renderTradeAssetSelector(state.selected.code)}
+        <button type="button" class="asset-btn asset-btn-desk" data-action="client-toggle-assets" aria-label="Choose asset, current pair ${esc(formatPair(state.selected.symbol))}">
+          ${renderTradeAssetSelector(state.selected)}
         </button>
 
         <div class="balance-group">
@@ -904,9 +912,9 @@ export function buildTradeHistoryHtml(home: Home, state: ClientState) {
   </div>`;
 }
 
-export function buildLeaderboardHtml(home: Home, state: ClientState) {
+export function buildLeaderboardHtml(home: Home, period: number) {
   const sym = curSym(home);
-  const rows = state.leaderboardRows;
+  const rows = createLeaderboardData(period);
   const top3 = rows.slice(0, 3);
   const events = [
     { name: 'Forex Global Summit', pool: '50,00,000', ends: '2 Days', type: 'Forex' },
@@ -919,7 +927,7 @@ export function buildLeaderboardHtml(home: Home, state: ClientState) {
     <div class="lb-head">
       <div>
         <h3 class="lb-title">Leaderboard</h3>
-        <div class="lb-sub">Top performers based on profit and win-rate.</div>
+        <div class="lb-sub">Simulated rankings by profit · Updated every 6 hours</div>
       </div>
       <div class="lb-note">
         Alert: Weekly Leaderboard Event incoming! Double profits count—aim for #1. Register before midnight!
@@ -998,7 +1006,7 @@ export function buildProfileTabHtml(home: Home) {
         <h3 class="prof-name" id="dispName">${esc(p.name || 'Trader')}</h3>
         <div class="prof-stats-grid">
           <div class="prof-stat-box"><div class="prof-stat-label">UID</div><div class="prof-stat-val" id="dispUid">${esc(shortUid)}</div></div>
-          <div class="prof-stat-box"><div class="prof-stat-label">VIP Level</div><div class="prof-stat-val" style="color:#e8b86d;" id="dispVip">${esc(vipLabel)}</div></div>
+          <div class="prof-stat-box"><div class="prof-stat-label">VIP Level</div><div class="prof-stat-val" style="color:var(--iq-green);" id="dispVip">${esc(vipLabel)}</div></div>
           <div class="prof-stat-box">
             <div class="prof-stat-label">Reputation</div>
             <div class="prof-stat-val prof-reputation-value" id="dispRep">${renderReputationValue(p.reputationScore)}</div>
@@ -1009,6 +1017,7 @@ export function buildProfileTabHtml(home: Home) {
       </div>
     </div>
 
+    ${isAndroidApp ? '<div class="wallet-box-card"><h5 class="wallet-box-title">Notifications</h5><button type="button" class="button secondary" data-action="android-notification-settings">Android notification settings</button></div>' : ''}
     <div class="wallet-box-card">
       <h5 class="wallet-box-title">Security Settings</h5>
       <form data-form="profile.update">
@@ -1036,18 +1045,23 @@ export function isNotifUnread(n: Row, home: Home) {
   return Number(n.createdAt || 0) > readAt;
 }
 
+export function isMessageNotif(n: Row) {
+  return String(n.type || '').toUpperCase() === 'MESSAGE';
+}
+
 export function renderNotificationsOverlayList(home: Home, state: ClientState) {
   if (!state.notifications.length) {
     return '<div style="padding:22px;text-align:center;color:var(--iq-muted);font-size:12px;font-weight:700;">No notifications</div>';
   }
   return state.notifications.map(n => {
     const unread = isNotifUnread(n, home);
+    const isMsg = isMessageNotif(n);
     return `
-      <div class="notif-item${unread ? ' unread' : ''}" style="opacity:${unread ? 1 : 0.62}">
+      <div class="notif-item${unread ? ' unread' : ''}${isMsg ? ' notif-item-msg' : ''}" style="opacity:${unread ? 1 : 0.62}"${isMsg ? ` data-action="client-open-msg-notif" data-id="${esc(n.id)}" role="button" tabindex="0"` : ''}>
         <div class="notif-title">${esc(n.title || 'Notification')}</div>
         <div class="notif-body">${esc(n.message || '')}</div>
         <div class="notif-foot">
-          <div class="notif-time">${esc(dateTime(n.createdAt))}</div>
+          <div class="notif-time">${esc(dateTime(n.createdAt))}${isMsg ? ' · Open Support Chat' : ''}</div>
           ${unread
             ? `<button type="button" class="notif-mark-btn" data-action="client-mark-notif-read" data-id="${esc(n.id)}">Mark as Read</button>`
             : '<span class="notif-read-tag">Read</span>'}
@@ -1057,18 +1071,22 @@ export function renderNotificationsOverlayList(home: Home, state: ClientState) {
 }
 
 function renderNotifBannerHtml(n: Row) {
+  const isMsg = isMessageNotif(n);
   return `
-    <div class="notif-banner-card" data-notification-id="${esc(n.id)}">
+    <div class="notif-banner-card${isMsg ? ' notif-banner-msg' : ''}" data-notification-id="${esc(n.id)}"${isMsg ? ` data-action="client-open-msg-notif" data-id="${esc(n.id)}" role="button" tabindex="0"` : ''}>
       <div class="notif-banner-head">
         <div class="notif-banner-label">
-          <span class="notif-banner-icon" aria-hidden="true">${clientIcons.bell}</span>
-          <span>Notification</span>
+          <span class="notif-banner-icon" aria-hidden="true">${isMsg ? clientIcons.headset : clientIcons.bell}</span>
+          <span>${isMsg ? 'Support Message' : 'Notification'}</span>
         </div>
         <span class="notif-banner-time">${esc(dateTime(n.createdAt))}</span>
       </div>
       <div class="notif-banner-title">${esc(n.title || 'Notification')}</div>
       <div class="notif-banner-body">${esc(n.message || '')}</div>
-      <button type="button" class="replica-primary-btn notif-banner-btn" data-action="client-mark-notif-read" data-id="${esc(n.id)}">Mark as Read</button>
+      <div class="notif-banner-actions">
+        ${isMsg ? '<span class="notif-banner-cta">Click to open Support Chat</span>' : ''}
+        <button type="button" class="replica-primary-btn notif-banner-btn" data-action="client-mark-notif-read" data-id="${esc(n.id)}">Mark as Read</button>
+      </div>
     </div>
   `;
 }
@@ -1183,7 +1201,7 @@ export function renderAssetDropdownAndGrid(state: ClientState) {
     const { price, change } = quote;
     return {
       asset,
-      subtitle: usesGate ? asset.name : asset.symbol,
+      subtitle: usesGate || asset.symbol.includes('/') ? asset.name : asset.symbol,
       price: price < 1 ? price.toFixed(4) : price.toFixed(2),
       change: (change >= 0 ? '+' : '') + change.toFixed(2) + '%',
       color: change >= 0 ? 'var(--iq-green)' : 'var(--iq-red)',
@@ -1234,6 +1252,7 @@ export function downloadCsv(filename: string, headers: string[], rows: string[][
   const escCsv = (v: string) => `"${String(v ?? '').replaceAll('"', '""')}"`;
   const csv = [headers.map(escCsv).join(','), ...rows.map(r => r.map(escCsv).join(','))].join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  if (exportAndroidCsv(filename, csv)) return;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1278,7 +1297,6 @@ export function renderTxnDetailHtml(home: Home, txn: Row) {
     <div style="display:flex;justify-content:space-between;gap:12px;font-size:13px;"><span style="color:var(--iq-muted);">Reason / Note</span><span style="text-align:right;color:${status === 'REJECTED' ? '#ff8a99' : '#eef5fb'}">${esc(reason)}</span></div>
     ${detailRows ? `<div style="display:grid;gap:8px;padding:12px;background:rgba(255,255,255,0.03);border:1px solid var(--iq-border);border-radius:10px;">${detailRows}</div>` : ''}
     ${txn.receiptUrl ? `<button type="button" class="history-action-btn" data-action="client-open-receipt" data-url="${esc(String(txn.receiptUrl))}">View Receipt</button>` : ''}
-    ${kind === 'WITHDRAWAL' && status === 'PENDING' ? `<form data-form="funding.cancel"><input type="hidden" name="id" value="${esc(txn.id)}"><button type="submit" class="btn-confirm cancel" style="width:100%;">Cancel Withdrawal</button></form>` : ''}
     <button type="button" class="replica-primary-btn" style="height:42px;background:var(--iq-blue);color:#fff;" data-action="client-close-txn-detail">Close</button>
   </div>`;
 }

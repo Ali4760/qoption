@@ -54,14 +54,14 @@
       -webkit-background-clip: text;
       background-clip: text;
       color: transparent;
-      animation: startup-shine 1.15s linear infinite;
+      animation: startup-shine .85s linear infinite;
     }
   }
 }
 
 @keyframes startup-shine {
   from { background-position: -8em center; }
-  38%, to { background-position: .25em center; }
+  82%, to { background-position: .25em center; }
 }
 
 @media (forced-colors: active) {

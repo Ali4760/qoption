@@ -53,6 +53,18 @@
         ]
       },
       {
+        "regex": "^[/\\\\](?:(?:index|login|register|faq|advin)(?:\\.html)?|trade(?:[/\\\\]assets)?|assets|transactions|history|leaderboard|settings|advin[/\\\\].+)?[/\\\\]?$",
+        "headers": [
+          { "key": "Cache-Control", "value": "no-cache" }
+        ]
+      },
+      {
+        "source": "/qoption-release.json",
+        "headers": [
+          { "key": "Cache-Control", "value": "no-store" }
+        ]
+      },
+      {
         "regex": "^[/\\\\]assets[/\\\\].+",
         "headers": [
           {
@@ -77,10 +89,6 @@
       {
         "regex": "^[/\\\\]advin[/\\\\](dashboard|clients([/\\\\][^/\\\\]+([/\\\\]messages)?)?|withdrawals|deposits|trades|audit)[/\\\\]?$",
         "destination": "/advin.html"
-      },
-      {
-        "source": "**",
-        "destination": "/index.html"
       }
     ]
   },

@@ -1,5 +1,8 @@
+const bitcoin = { symbol: 'BTCUSDT', name: 'Bitcoin', code: 'BTC', base: 67420, color: '#f7931a' } as const;
+const bitShares = { symbol: 'BTSUSDT', name: 'BitShares', code: 'BTS', base: 0.0145, color: '#35baeb' } as const;
+
 export const assets = [
-  { symbol: 'BTCUSDT', name: 'Bitcoin', code: 'BTC', base: 67420, color: '#f7931a' },
+  bitcoin,
   { symbol: 'SOLUSDT', name: 'Solana', code: 'SOL', base: 169.46, color: '#6bebc1' },
   { symbol: 'ETHUSDT', name: 'Ethereum', code: 'ETH', base: 3524, color: '#a5a8ff' },
   { symbol: 'XRPUSDT', name: 'XRP', code: 'XRP', base: 0.529, color: '#a6b9d7' },
@@ -7,11 +10,13 @@ export const assets = [
   { symbol: 'AVAXUSDT', name: 'Avalanche', code: 'AVAX', base: 34.8, color: '#e84142' },
   { symbol: 'DOGEUSDT', name: 'Dogecoin', code: 'DOGE', base: 0.141, color: '#f2cf79' },
   { symbol: 'DOTUSDT', name: 'Polkadot', code: 'DOT', base: 6.45, color: '#e6007a' },
-  { symbol: 'BTSUSDT', name: 'BitShares', code: 'BTS', base: 0.0145, color: '#35baeb' },
+  bitShares,
+  { ...bitShares, symbol: 'BTS/USDT' },
   { symbol: 'TRXUSDT', name: 'TRON', code: 'TRX', base: 0.125, color: '#eb0029' },
   { symbol: 'LINKUSDT', name: 'Chainlink', code: 'LINK', base: 14.2, color: '#375bd2' },
   { symbol: 'MATICUSDT', name: 'Polygon', code: 'MATIC', base: 0.62, color: '#8247e5' },
   { symbol: 'LTCUSDT', name: 'Litecoin', code: 'LTC', base: 78.4, color: '#345d9d' },
+  { ...bitcoin, symbol: 'BTC/USDT' },
   { symbol: 'UNIUSDT', name: 'Uniswap', code: 'UNI', base: 7.65, color: '#ff007a' },
   { symbol: 'ETCUSDT', name: 'Ethereum Classic', code: 'ETC', base: 24.5, color: '#328332' },
   { symbol: 'ATOMUSDT', name: 'Cosmos', code: 'ATOM', base: 8.15, color: '#6f7390' },
@@ -40,6 +45,17 @@ export function findAsset(symbol: unknown) {
 
 export function isGateAsset(asset: Asset): asset is GateAsset {
   return 'gatePair' in asset;
+}
+
+export function formatPair(symbol: string) {
+  if (symbol.includes('/')) return symbol;
+  const asset = findAsset(symbol);
+  return symbol.replace(/USDT$/, asset && isGateAsset(asset) ? '/USDT' : '/USD');
+}
+
+export function binanceSymbol(asset: Asset) {
+  // Binance delisted BitShares. Both BTS pairs use the simulated feed.
+  return isGateAsset(asset) || asset.code === 'BTS' ? null : asset.symbol.replace('/', '');
 }
 
 // A versioned, deterministic simulation. Times are UTC Unix milliseconds.
