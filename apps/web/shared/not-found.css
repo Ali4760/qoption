@@ -1,0 +1,22 @@
+.not-found {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 20px;
+  background: var(--public-page-glow), var(--public-page-fill);
+}
+
+.not-found-card {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  width: min(100%, 30rem);
+  padding: clamp(24px, 6vw, 40px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel-fill);
+}
+
+.not-found-code { color: var(--accent); font-weight: 700; }
+.not-found-card p { color: var(--muted); }
+.not-found-card .button { margin-top: 8px; }

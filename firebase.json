@@ -77,10 +77,6 @@
       {
         "regex": "^[/\\\\]advin[/\\\\](dashboard|clients([/\\\\][^/\\\\]+([/\\\\]messages)?)?|withdrawals|deposits|trades|audit)[/\\\\]?$",
         "destination": "/advin.html"
-      },
-      {
-        "source": "**",
-        "destination": "/index.html"
       }
     ]
   },
