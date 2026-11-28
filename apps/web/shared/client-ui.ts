@@ -36,6 +36,7 @@ export const clientIcons = {
   search: bi('<path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/>', 14),
   download: bi('<path d="M.5 9.9a.5.5 0 0 1 .5.5v2.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5a.5.5 0 0 1 1 0v2.5a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2v-2.5a.5.5 0 0 1 .5-.5"/><path d="M7.646 11.854a.5.5 0 0 0 .708 0l3-3a.5.5 0 0 0-.708-.708L8.5 10.293V1.5a.5.5 0 0 0-1 0v8.793L5.354 8.146a.5.5 0 1 0-.708.708z"/>', 14),
   close: bi('<path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/>', 14),
+  filter: bi('<path d="M1.5 1.5A.5.5 0 0 1 2 1h12a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.128.334L10 8.692V13.5a.5.5 0 0 1-.342.474l-3 1A.5.5 0 0 1 6 14.5V8.692L1.628 3.834A.5.5 0 0 1 1.5 3.5zm1 .5v1.308l4.372 4.858A.5.5 0 0 1 7 8.5v5.306l2-.666V8.5a.5.5 0 0 1 .128-.334L13.5 3.308V2z"/>', 14),
   send: bi('<path d="M15.964.686a.5.5 0 0 0-.65-.65L.767 5.855H.766l-.452.18a.5.5 0 0 0-.082.887l.41.26.001.002 4.995 3.178 3.178 4.995.002.002.26.41a.5.5 0 0 0 .886-.083zm-1.833 1.89L6.637 10.07l-.215-.338a.5.5 0 0 0-.154-.154l-.338-.215 7.494-7.494 1.178-.471z"/>', 14),
 };
 
@@ -286,6 +287,8 @@ export type ClientState = {
   bankDraft: Record<string, string>;
   txnFilters: { search: string; type: string; status: string; date: string; sort: string };
   tradeFilters: { search: string; result: string; dir: string; date: string; sort: string };
+  txnFiltersOpen: boolean;
+  tradeFiltersOpen: boolean;
 };
 
 const clientChartTypes = {
@@ -758,12 +761,58 @@ export function filterTransactions(home: Home, state: ClientState) {
   return rows;
 }
 
+type HistoryFilterSelect = { id: string; value: string; options: [string, string][] };
+
+function renderHistoryFilterControls(opts: {
+  target: 'txn' | 'trade';
+  open: boolean;
+  activeCount: number;
+  searchId: string;
+  searchValue: string;
+  searchPlaceholder: string;
+  selects: HistoryFilterSelect[];
+  resetAction: string;
+  csvAction: string;
+}) {
+  return `
+    <div class="history-compact-bar">
+      <button type="button" class="history-btn history-filter-toggle${opts.open ? ' active' : ''}${opts.activeCount > 0 ? ' has-filters' : ''}" data-action="client-toggle-filters" data-target="${opts.target}" aria-expanded="${opts.open}">
+        ${clientIcons.filter}
+        <span>Filters${opts.activeCount > 0 ? ` (${opts.activeCount})` : ''}</span>
+        ${clientIcons.chevronDown}
+      </button>
+      <button type="button" class="history-btn" data-action="${opts.csvAction}">${clientIcons.download} EXPORT CSV</button>
+    </div>
+    ${opts.open ? `
+      <div class="history-filter-panel">
+        <div class="history-search-wrap">
+          ${clientIcons.search}
+          <input id="${opts.searchId}" class="history-input" type="search" value="${esc(opts.searchValue)}" placeholder="${esc(opts.searchPlaceholder)}">
+        </div>
+        <div class="history-filter-grid">
+          ${opts.selects.map(s => `
+            <select id="${s.id}" class="history-select">
+              ${s.options.map(([v, l]) => `<option value="${v}"${s.value === v ? ' selected' : ''}>${l}</option>`).join('')}
+            </select>
+          `).join('')}
+        </div>
+        <div class="history-filter-foot">
+          <button type="button" class="history-btn" data-action="${opts.resetAction}">RESET</button>
+          <button type="button" class="history-btn history-btn-apply" data-action="client-toggle-filters" data-target="${opts.target}">DONE</button>
+        </div>
+      </div>
+    ` : ''}
+  `;
+}
+
 export function buildTransactionHistoryHtml(home: Home, state: ClientState) {
   const rows = filterTransactions(home, state);
   const totalAmt = rows.reduce((s, r) => s + Number(r.amount || 0), 0);
   const approved = rows.filter(r => String(r.status).toUpperCase() === 'APPROVED').length;
   const pending = rows.filter(r => String(r.status).toUpperCase() === 'PENDING').length;
   const rejected = rows.filter(r => String(r.status).toUpperCase() === 'REJECTED').length;
+  const f = state.txnFilters;
+  const activeCount = [f.search.trim() !== '', f.type !== 'ALL', f.status !== 'ALL', f.date !== 'ALL', f.sort !== 'NEWEST'].filter(Boolean).length;
 
   return `
   <div class="history-shell">
@@ -780,26 +829,22 @@ export function buildTransactionHistoryHtml(home: Home, state: ClientState) {
       </div>
     </div>
 
-    <div class="history-toolbar">
-      <div class="history-search-wrap">
-        ${clientIcons.search}
-        <input id="txnSearchInput" class="history-input" type="search" value="${esc(state.txnFilters.search)}" placeholder="Search amount, status, note">
-      </div>
-      <select id="txnTypeFilter" class="history-select">
-        ${[['ALL','All Types'],['DEPOSIT','Deposit'],['WITHDRAWAL','Withdrawal']].map(([v, l]) => `<option value="${v}"${state.txnFilters.type === v ? ' selected' : ''}>${l}</option>`).join('')}
-      </select>
-      <select id="txnStatusFilter" class="history-select">
-        ${[['ALL','All Statuses'],['APPROVED','Approved'],['PENDING','Pending'],['REJECTED','Rejected']].map(([v, l]) => `<option value="${v}"${state.txnFilters.status === v ? ' selected' : ''}>${l}</option>`).join('')}
-      </select>
-      <select id="txnDateFilter" class="history-select">
-        ${[['ALL','All Time'],['TODAY','Today'],['7D','Last 7 Days'],['30D','Last 30 Days']].map(([v, l]) => `<option value="${v}"${state.txnFilters.date === v ? ' selected' : ''}>${l}</option>`).join('')}
-      </select>
-      <select id="txnSortSelect" class="history-select">
-        ${[['NEWEST','Latest First'],['OLDEST','Oldest First'],['AMOUNT_HIGH','Amount High-Low'],['AMOUNT_LOW','Amount Low-High']].map(([v, l]) => `<option value="${v}"${state.txnFilters.sort === v ? ' selected' : ''}>${l}</option>`).join('')}
-      </select>
-      <button type="button" class="history-btn" data-action="client-txn-reset">RESET</button>
-      <button type="button" class="history-btn" data-action="client-txn-csv">${clientIcons.download} EXPORT CSV</button>
-    </div>
+    ${renderHistoryFilterControls({
+      target: 'txn',
+      open: state.txnFiltersOpen,
+      activeCount,
+      searchId: 'txnSearchInput',
+      searchValue: f.search,
+      searchPlaceholder: 'Search amount, status, note',
+      selects: [
+        { id: 'txnTypeFilter', value: f.type, options: [['ALL', 'All Types'], ['DEPOSIT', 'Deposit'], ['WITHDRAWAL', 'Withdrawal']] },
+        { id: 'txnStatusFilter', value: f.status, options: [['ALL', 'All Statuses'], ['APPROVED', 'Approved'], ['PENDING', 'Pending'], ['REJECTED', 'Rejected']] },
+        { id: 'txnDateFilter', value: f.date, options: [['ALL', 'All Time'], ['TODAY', 'Today'], ['7D', 'Last 7 Days'], ['30D', 'Last 30 Days']] },
+        { id: 'txnSortSelect', value: f.sort, options: [['NEWEST', 'Latest First'], ['OLDEST', 'Oldest First'], ['AMOUNT_HIGH', 'Amount High-Low'], ['AMOUNT_LOW', 'Amount Low-High']] },
+      ],
+      resetAction: 'client-txn-reset',
+      csvAction: 'client-txn-csv',
+    })}
   </div>
 
   <div class="history-table-wrap">
@@ -859,6 +904,8 @@ export function buildTradeHistoryHtml(home: Home, state: ClientState) {
   const netPnl = rows.reduce((s, r) => s + Number(r.pnl || 0), 0);
   const wins = rows.filter(r => String(r.outcome || '').toLowerCase() === 'win').length;
   const winRate = rows.length ? ((wins / rows.length) * 100).toFixed(2) : '0.00';
+  const f = state.tradeFilters;
+  const activeCount = [f.search.trim() !== '', f.result !== 'ALL', f.dir !== 'ALL', f.date !== 'ALL', f.sort !== 'NEWEST'].filter(Boolean).length;
 
   return `
   <div class="history-shell">
@@ -875,26 +922,22 @@ export function buildTradeHistoryHtml(home: Home, state: ClientState) {
       </div>
     </div>
 
-    <div class="history-toolbar">
-      <div class="history-search-wrap">
-        ${clientIcons.search}
-        <input id="tradeSearchInput" class="history-input" type="search" value="${esc(state.tradeFilters.search)}" placeholder="Search trade ID, asset, amount">
-      </div>
-      <select id="tradeResultFilter" class="history-select">
-        ${[['ALL','All Results'],['WIN','Win'],['LOSS','Loss'],['OPEN','Open']].map(([v, l]) => `<option value="${v}"${state.tradeFilters.result === v ? ' selected' : ''}>${l}</option>`).join('')}
-      </select>
-      <select id="tradeDirFilter" class="history-select">
-        ${[['ALL','All Directions'],['BUY','Buy'],['SELL','Sell']].map(([v, l]) => `<option value="${v}"${state.tradeFilters.dir === v ? ' selected' : ''}>${l}</option>`).join('')}
-      </select>
-      <select id="tradeDateFilter" class="history-select">
-        ${[['ALL','All Time'],['TODAY','Today'],['7D','Last 7 Days'],['30D','Last 30 Days']].map(([v, l]) => `<option value="${v}"${state.tradeFilters.date === v ? ' selected' : ''}>${l}</option>`).join('')}
-      </select>
-      <select id="tradeSortSelect" class="history-select">
-        ${[['NEWEST','Latest First'],['OLDEST','Oldest First'],['STAKE_HIGH','Stake High-Low'],['PNL_HIGH','P/L High-Low'],['PNL_LOW','P/L Low-High']].map(([v, l]) => `<option value="${v}"${state.tradeFilters.sort === v ? ' selected' : ''}>${l}</option>`).join('')}
-      </select>
-      <button type="button" class="history-btn" data-action="client-trade-reset">RESET</button>
-      <button type="button" class="history-btn" data-action="client-trade-csv">${clientIcons.download} EXPORT CSV</button>
-    </div>
+    ${renderHistoryFilterControls({
+      target: 'trade',
+      open: state.tradeFiltersOpen,
+      activeCount,
+      searchId: 'tradeSearchInput',
+      searchValue: f.search,
+      searchPlaceholder: 'Search trade ID, asset, amount',
+      selects: [
+        { id: 'tradeResultFilter', value: f.result, options: [['ALL', 'All Results'], ['WIN', 'Win'], ['LOSS', 'Loss'], ['OPEN', 'Open']] },
+        { id: 'tradeDirFilter', value: f.dir, options: [['ALL', 'All Directions'], ['BUY', 'Buy'], ['SELL', 'Sell']] },
+        { id: 'tradeDateFilter', value: f.date, options: [['ALL', 'All Time'], ['TODAY', 'Today'], ['7D', 'Last 7 Days'], ['30D', 'Last 30 Days']] },
+        { id: 'tradeSortSelect', value: f.sort, options: [['NEWEST', 'Latest First'], ['OLDEST', 'Oldest First'], ['STAKE_HIGH', 'Stake High-Low'], ['PNL_HIGH', 'P/L High-Low'], ['PNL_LOW', 'P/L Low-High']] },
+      ],
+      resetAction: 'client-trade-reset',
+      csvAction: 'client-trade-csv',
+    })}
   </div>
 
   <div class="history-table-wrap">
@@ -1004,8 +1047,7 @@ export function buildLeaderboardHtml(home: Home, period: number) {
 }
 
 export function renderReputationValue(score?: number) {
-  return `<span>${Number(score ?? minimumWithdrawalReputation)}</span>${withdrawalReputationWarning(score)
-    ? '<span class="prof-reputation-warning">Refill points!</span>' : ''}`;
+  return `<span>${Number(score ?? minimumWithdrawalReputation)}</span>`;
 }
 
 export function buildProfileTabHtml(home: Home) {

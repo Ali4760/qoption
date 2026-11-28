@@ -104,6 +104,8 @@ const clientState: ClientState = {
   bankDraft: {},
   txnFilters: { search: '', type: 'ALL', status: 'ALL', date: 'ALL', sort: 'NEWEST' },
   tradeFilters: { search: '', result: 'ALL', dir: 'ALL', date: 'ALL', sort: 'NEWEST' },
+  txnFiltersOpen: false,
+  tradeFiltersOpen: false,
 };
 
 const role = (name: string) => roles.includes(name);
@@ -2112,6 +2114,16 @@ root.addEventListener('click', async event => {
       case 'client-close-alert':
         root.querySelector('#alertOverlay')?.classList.remove('open');
         break;
+      case 'client-toggle-filters': {
+        if (target.dataset.target === 'trade') {
+          clientState.tradeFiltersOpen = !clientState.tradeFiltersOpen;
+          renderClientTabContent('tradeHistory');
+        } else {
+          clientState.txnFiltersOpen = !clientState.txnFiltersOpen;
+          renderClientTabContent('history');
+        }
+        break;
+      }
       case 'client-txn-reset':
         clientState.txnFilters = { search: '', type: 'ALL', status: 'ALL', date: 'ALL', sort: 'NEWEST' };
         renderClientTabContent('history');
