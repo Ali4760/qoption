@@ -9,9 +9,13 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -54,15 +58,20 @@ public final class MainActivity extends ComponentActivity {
     private static final int SAVE_CSV = 101;
     private static final int MAX_CSV_LENGTH = 512 * 1024;
     private static final long EXPORT_LIFETIME_MS = 24L * 60 * 60 * 1000;
+    private static final long EXIT_WINDOW_MS = 2000L;
+    private static final long EXIT_FADE_MS = 250L;
 
     private FrameLayout root;
     private WebView site;
     private View connectionError;
+    private TextView exitHint;
     private String failedUrl;
     private JavaScriptReplyProxy registrationReply;
     private boolean tokenInFlight;
     private File pendingExport;
-    private AlertDialog exitDialog;
+    private long lastBackPressMs;
+    private final Handler exitHandler = new Handler(Looper.getMainLooper());
+    private final Runnable hideExitHint = this::fadeOutExitHint;
     private final BroadcastReceiver tokenListener = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) { synchronizeToken(); }
     };
@@ -80,6 +89,10 @@ public final class MainActivity extends ComponentActivity {
         root.addView(site, new FrameLayout.LayoutParams(-1, -1));
         connectionError = connectionErrorView();
         root.addView(connectionError, new FrameLayout.LayoutParams(-1, -1));
+        exitHint = exitHintView();
+        FrameLayout.LayoutParams hintLayout = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        hintLayout.bottomMargin = Math.round(28 * getResources().getDisplayMetrics().density);
+        root.addView(exitHint, hintLayout);
         setContentView(root);
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
@@ -162,6 +175,8 @@ public final class MainActivity extends ComponentActivity {
     }
 
     @Override protected void onDestroy() {
+        exitHandler.removeCallbacks(hideExitHint);
+        if (exitHint != null) exitHint.animate().cancel();
         unregisterReceiver(tokenListener);
         registrationReply = null;
         root.removeView(site);
@@ -187,13 +202,51 @@ public final class MainActivity extends ComponentActivity {
             site.goBack();
             return;
         }
-        if (exitDialog == null || !exitDialog.isShowing()) {
-            exitDialog = new AlertDialog.Builder(this)
-                .setMessage("Exit Qoption?")
-                .setNegativeButton("Stay", (dialog, which) -> dialog.dismiss())
-                .setPositiveButton("Exit", (dialog, which) -> finish())
-                .show();
+        long now = SystemClock.elapsedRealtime();
+        if (lastBackPressMs != 0L && now - lastBackPressMs <= EXIT_WINDOW_MS) {
+            exitHandler.removeCallbacks(hideExitHint);
+            finish();
+            return;
         }
+        lastBackPressMs = now;
+        showExitHint();
+    }
+
+    private TextView exitHintView() {
+        float density = getResources().getDisplayMetrics().density;
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(0xEB152334);
+        background.setCornerRadius(999f * density);
+        background.setStroke(Math.max(1, Math.round(density)), 0x4594B2D0);
+
+        TextView pill = new TextView(this);
+        pill.setText("Press back again to exit");
+        pill.setTextColor(0xFFEAF2FF);
+        pill.setTextSize(13);
+        pill.setBackground(background);
+        pill.setPadding(Math.round(18 * density), Math.round(10 * density), Math.round(18 * density), Math.round(10 * density));
+        pill.setElevation(6 * density);
+        pill.setVisibility(View.GONE);
+        pill.setAlpha(0f);
+        return pill;
+    }
+
+    private void showExitHint() {
+        exitHandler.removeCallbacks(hideExitHint);
+        exitHint.animate().cancel();
+        exitHint.setVisibility(View.VISIBLE);
+        if (exitHint.getAlpha() < 1f) {
+            exitHint.animate().alpha(1f).setDuration(150L).start();
+        }
+        exitHandler.postDelayed(hideExitHint, EXIT_WINDOW_MS - EXIT_FADE_MS);
+    }
+
+    private void fadeOutExitHint() {
+        exitHint.animate()
+            .alpha(0f)
+            .setDuration(EXIT_FADE_MS)
+            .withEndAction(() -> exitHint.setVisibility(View.GONE))
+            .start();
     }
 
     private final class SiteNavigation extends WebViewClient {

@@ -590,6 +590,18 @@ export function buildClientShellHtml(home: Home, state: ClientState) {
       </div>
     </div>
 
+    <!-- Logout Confirmation Modal -->
+    <div id="logoutConfirmOverlay" class="replica-modal-backdrop" data-action="client-close-logout">
+      <div class="alert-box" data-stop-prop="1">
+        <div style="font-weight:800;font-size:16px;text-transform:uppercase;margin-bottom:10px;">Confirm Logout</div>
+        <div style="font-size:13px;color:var(--iq-muted);margin-bottom:18px;line-height:1.45;">Are you sure you want to log out of your Qoption account?</div>
+        <div class="trade-confirm-actions">
+          <button type="button" class="btn-confirm cancel" data-action="client-close-logout">Cancel</button>
+          <button type="button" class="btn-confirm go down" data-action="client-confirm-logout">Logout</button>
+        </div>
+      </div>
+    </div>
+
   </div>`;
 }
 

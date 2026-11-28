@@ -1829,9 +1829,29 @@ root.addEventListener('click', async event => {
       }
       case 'dismiss-menu': dismissNavigation(true); break;
       case 'signout':
-        if (androidPush) await androidPush.signOut();
-        await signOut(api.auth);
+        if (!admin && root.querySelector('#logoutConfirmOverlay')) {
+          root.querySelector('#logoutConfirmOverlay')?.classList.add('open');
+        } else {
+          if (androidPush) await androidPush.signOut();
+          await signOut(api.auth);
+        }
         break;
+      case 'client-close-logout':
+        root.querySelector('#logoutConfirmOverlay')?.classList.remove('open');
+        break;
+      case 'client-confirm-logout': {
+        const confirmBtn = target as HTMLButtonElement;
+        if (confirmBtn.disabled) break;
+        confirmBtn.disabled = true;
+        try {
+          root.querySelector('#logoutConfirmOverlay')?.classList.remove('open');
+          if (androidPush) await androidPush.signOut();
+          await signOut(api.auth);
+        } finally {
+          confirmBtn.disabled = false;
+        }
+        break;
+      }
       case 'android-notification-settings': openAndroidNotificationSettings(); break;
       case 'registration': registration = !registration; showAuth(); break;
       case 'password-visibility': {
@@ -2901,7 +2921,7 @@ window.addEventListener('pageshow', event => {
 });
 if (isAndroidApp) {
   checkAndroidReleaseWhen(() => !root.inert && !clientState.activeTrade && !clientTradeSubmitting
-    && !root.querySelector('#tradeConfirmOverlay.open'));
+    && !root.querySelector('#tradeConfirmOverlay.open, #logoutConfirmOverlay.open'));
   window.addEventListener('qoption-android-back', event => {
     const details = panel();
     if (details?.open) {
@@ -2909,7 +2929,7 @@ if (isAndroidApp) {
       if (!details.querySelector('form[data-busy]')) details.close();
       return;
     }
-    const overlay = root.querySelector('#notifOverlay.open, #msgOverlay.open, #tradeConfirmOverlay.open, #alertOverlay.open, #resultOverlay.open');
+    const overlay = root.querySelector('#notifOverlay.open, #msgOverlay.open, #tradeConfirmOverlay.open, #logoutConfirmOverlay.open, #alertOverlay.open, #resultOverlay.open');
     if (overlay) {
       event.preventDefault();
       overlay.classList.remove('open');
