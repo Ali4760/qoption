@@ -2032,7 +2032,6 @@
   }
   #app-interface .bottom-nav-item.active .bottom-nav-logo {
     transform: scale(1.06);
-    filter: drop-shadow(0 0 8px rgba(31, 214, 164, 0.42));
   }
   #app-interface .bottom-nav-item.active::before {
     content: "";
@@ -2044,6 +2043,9 @@
     border-radius: 0 0 4px 4px;
     background: var(--iq-green);
     box-shadow: 0 0 10px rgba(31, 214, 164, 0.75);
+  }
+  #app-interface .bottom-nav-item.logo-only.active::before {
+    box-shadow: none;
   }
   #app-interface .right-sidebar .control-group,
   #app-interface .right-sidebar .profit-info,

@@ -64,7 +64,7 @@ export function mountChart(
       ctx.fillStyle = '#0d1523';
       ctx.fillRect(0, 0, w, h);
     }
-    const rightAxisW = options.replica ? 78 : (w < 440 ? 72 : 87);
+    const rightAxisW = options.replica ? 62 : (w < 440 ? 58 : 70);
     const left = options.replica ? 8 : 12;
     const right = w - rightAxisW - (options.replica ? 18 : 0);
     const top = options.replica ? 24 : 17;
@@ -91,7 +91,7 @@ export function mountChart(
       ctx.fillRect(w - rightAxisW, 0, rightAxisW, h);
     }
 
-    ctx.font = options.replica ? '700 10px Outfit, system-ui, sans-serif' : '11px system-ui';
+    ctx.font = options.replica ? '700 9px Outfit, system-ui, sans-serif' : '10px system-ui';
     ctx.strokeStyle = options.replica ? 'rgba(164, 183, 202, 0.12)' : palette.grid;
     ctx.lineWidth = 1;
     const rows = options.replica ? 4 : 5;
@@ -101,7 +101,7 @@ export function mountChart(
       ctx.beginPath(); ctx.moveTo(0, at); ctx.lineTo(w - rightAxisW, at); ctx.stroke();
       ctx.fillStyle = options.replica ? '#8fa2bb' : palette.axis;
       ctx.textAlign = options.replica ? 'right' : 'left';
-      ctx.fillText(formatPrice(price), options.replica ? w - 8 : w - rightAxisW + 10, at + 4);
+      ctx.fillText(formatPrice(price), options.replica ? w - 6 : w - rightAxisW + 8, at + 4, rightAxisW - 10);
     }
     const columns = w < 520 ? 4 : 6;
     ctx.textAlign = 'center';
@@ -181,12 +181,12 @@ export function mountChart(
       }
       ctx.beginPath(); ctx.arc(right, yLast, 4, 0, Math.PI * 2); ctx.fillStyle = palette.line; ctx.fill();
       ctx.fillStyle = palette.marker;
-      const boxY = Math.max(top, Math.min(bottom - 18, yLast - 10));
-      ctx.fillRect(w - rightAxisW + 2, boxY, rightAxisW - 4, 20);
+      const boxY = Math.max(top, Math.min(bottom - 18, yLast - 9));
+      ctx.fillRect(w - rightAxisW + 2, boxY, rightAxisW - 4, 18);
       ctx.fillStyle = palette.text;
       ctx.textAlign = 'center';
-      ctx.font = '700 10px Outfit, system-ui, sans-serif';
-      ctx.fillText(formatPrice(last.price), w - rightAxisW + (rightAxisW / 2), boxY + 13, rightAxisW - 8);
+      ctx.font = '700 9px Outfit, system-ui, sans-serif';
+      ctx.fillText(formatPrice(last.price), w - rightAxisW + (rightAxisW / 2), boxY + 12, rightAxisW - 8);
       ctx.textAlign = 'left';
       options.onMarker?.({ x: right, y: yLast, up: last.price >= prev.price });
     } else {
