@@ -605,7 +605,7 @@ function activateClientTab(tab: ClientState['activeTab']) {
   for (const ov of root.querySelectorAll<HTMLElement>('.content-overlay')) {
     ov.classList.toggle('active', ov.id === map[tab]);
   }
-  for (const item of root.querySelectorAll<HTMLElement>('.left-sidebar .menu-icon, #mobileSidebar .mobile-nav-item')) {
+  for (const item of root.querySelectorAll<HTMLElement>('.left-sidebar .menu-icon, #mobileSidebar .mobile-nav-item, .bottom-nav .bottom-nav-item')) {
     item.classList.toggle('active', item.dataset.tab === tab);
   }
   root.querySelector('#mobileSidebar')?.classList.remove('open');

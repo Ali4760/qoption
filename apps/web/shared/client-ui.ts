@@ -253,6 +253,14 @@ const clientNavItems: { tab: ClientState['activeTab']; label: string; icon: stri
   { tab: 'profile', label: 'Settings', icon: clientIcons.settings },
 ];
 
+const bottomNavItems: { tab: ClientState['activeTab']; label: string; icon: string; hideLabel?: boolean }[] = [
+  { tab: 'market', label: 'Trade', icon: `<img class="bottom-nav-logo" src="${logoUrl}" alt="Trade">`, hideLabel: true },
+  { tab: 'history', label: 'Transactions', icon: clientIcons.history },
+  { tab: 'tradeHistory', label: 'Trade History', icon: clientIcons.journal },
+  { tab: 'wallet', label: 'Assets', icon: clientIcons.wallet },
+  { tab: 'profile', label: 'Settings', icon: clientIcons.personCircle },
+];
+
 export type ClientState = {
   activeTab: 'market' | 'assets' | 'wallet' | 'history' | 'tradeHistory' | 'leaderboard' | 'profile';
   walletSubTab: 'deposit' | 'withdraw';
@@ -528,6 +536,14 @@ export function buildClientShellHtml(home: Home, state: ClientState) {
         </button>
       </div>
     </aside>
+
+    <nav class="bottom-nav" aria-label="Bottom navigation">
+      ${bottomNavItems.map(item => `
+        <button type="button" class="bottom-nav-item${item.hideLabel ? ' logo-only' : ''}${state.activeTab === item.tab ? ' active' : ''}" data-action="client-nav" data-tab="${item.tab}" title="${esc(item.label)}" aria-label="${esc(item.label)}">
+          ${item.icon}${item.hideLabel ? '' : `<span>${esc(item.label)}</span>`}
+        </button>
+      `).join('')}
+    </nav>
 
     <!-- Confirm Trade Modal (Mobile Portrait Flow) -->
     <div id="tradeConfirmOverlay" class="replica-modal-backdrop" data-action="client-close-trade-confirm">

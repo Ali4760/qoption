@@ -1940,16 +1940,22 @@
   margin-bottom: 12px;
 }
 
+/* ---------- Mobile Bottom Navigation Bar (Option 1) ---------- */
+#app-interface .bottom-nav {
+  display: none;
+}
+
 /* ---------- Mobile / Portrait Responsive Layout ---------- */
 @media (max-width: 900px) {
   #app[data-audience="user"] #app-interface {
     grid-template-columns: minmax(0, 1fr);
   }
   #app[data-audience="user"] #app-interface.market-active {
-    grid-template-rows: var(--topbar-height) minmax(0, 1fr) 74px;
+    grid-template-rows: var(--topbar-height) minmax(0, 1fr) 74px calc(58px + env(safe-area-inset-bottom, 0px));
   }
   #app[data-audience="user"] #app-interface.content-expanded {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--topbar-height) minmax(0, 1fr) calc(58px + env(safe-area-inset-bottom, 0px));
   }
   #app-interface .left-sidebar {
     display: none;
@@ -1968,6 +1974,76 @@
     border-top: 1px solid rgba(148, 178, 208, 0.14);
     padding: 8px 10px;
     overflow: hidden;
+  }
+  #app-interface .bottom-nav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-column: 1 / 2;
+    grid-row: 3;
+    align-items: stretch;
+    background: rgba(11, 19, 30, 0.96);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-top: 1px solid rgba(148, 178, 208, 0.16);
+    padding: 0 4px env(safe-area-inset-bottom, 0px);
+    z-index: 150;
+  }
+  #app-interface.market-active .bottom-nav {
+    grid-row: 4;
+  }
+  #app-interface .bottom-nav-item {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-width: 0;
+    padding: 4px 2px;
+    border: 0;
+    background: transparent;
+    color: #8fa3b8;
+    font-size: clamp(9px, 2.35vw, 10.5px);
+    font-weight: 700;
+    line-height: 1.1;
+    cursor: pointer;
+    transition: color 0.18s ease;
+  }
+  #app-interface .bottom-nav-item span {
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #app-interface .bottom-nav-item svg {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+  }
+  #app-interface .bottom-nav-logo {
+    width: 28px;
+    height: 28px;
+    object-fit: contain;
+    display: block;
+    transition: transform 0.18s ease, filter 0.18s ease;
+  }
+  #app-interface .bottom-nav-item.active {
+    color: var(--iq-green);
+  }
+  #app-interface .bottom-nav-item.active .bottom-nav-logo {
+    transform: scale(1.06);
+    filter: drop-shadow(0 0 8px rgba(31, 214, 164, 0.42));
+  }
+  #app-interface .bottom-nav-item.active::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 22%;
+    right: 22%;
+    height: 2.5px;
+    border-radius: 0 0 4px 4px;
+    background: var(--iq-green);
+    box-shadow: 0 0 10px rgba(31, 214, 164, 0.75);
   }
   #app-interface .right-sidebar .control-group,
   #app-interface .right-sidebar .profit-info,
