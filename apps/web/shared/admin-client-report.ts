@@ -1,8 +1,13 @@
 import type { Content, TDocumentDefinitions } from 'pdfmake/interfaces';
 import type { ClientReport, ClientReportPeriod } from '../../../functions/src/client-report';
 import logoUrl from '../assets/qoption-logo.png';
+import startupQRaw from '../assets/startup-q.svg?raw';
 import './admin-client-report.css';
 import { credits, dateTime, errorMessage, esc } from './view';
+
+const watermarkColor = '#21466c';
+const watermarkQHtml = startupQRaw.replace('<svg ', '<svg class="report-watermark-q" fill="currentColor" aria-hidden="true" ');
+const watermarkQPdfSvg = startupQRaw.replace(/<path\b/g, `<path fill="${watermarkColor}"`);
 
 const reportTitle = 'Client Performance Report';
 const activityNote = 'The date range uses trade placement and funding request dates. Funding totals include approved requests. Trading P&L uses settled trades, and win rate counts wins and losses. The balance is current when the report is generated.';
@@ -98,10 +103,18 @@ function reportDocument(report: ClientReport, logo: string): TDocumentDefinition
     images: { qoptionLogo: logo },
     background: (_page, pageSize) => ({
       stack: [
-        { image: 'qoptionLogo', width: 88, alignment: 'center', opacity: .085, margin: [0, 0, 0, 4] },
-        { text: 'QOPTION', fontSize: 64, bold: true, alignment: 'center', color: '#21466c', opacity: .085 },
+        { image: 'qoptionLogo', width: 156, alignment: 'center', opacity: .085, margin: [0, 0, 0, 8] },
+        {
+          columns: [
+            { width: '*', text: '' },
+            { svg: watermarkQPdfSvg, width: 79, height: 46, opacity: .085, margin: [0, 10, 0, 0] },
+            { text: 'OPTION', width: 'auto', fontSize: 64, bold: true, color: watermarkColor, opacity: .085 },
+            { width: '*', text: '' },
+          ],
+          columnGap: 3,
+        },
       ],
-      margin: [0, (pageSize.height - 167) / 2, 0, 0],
+      margin: [0, (pageSize.height - 238) / 2, 0, 0],
     }),
     defaultStyle: { fontSize: 10, color: colors.ink, lineHeight: 1.18 },
     styles: {
@@ -183,7 +196,10 @@ export function openAdminClientReport(dialog: HTMLDialogElement, load: (period: 
     </header>
     <div class="report-scroll">
       <article class="report-paper">
-        <div class="report-watermark" aria-hidden="true"><img src="${esc(logoUrl)}" alt="">QOPTION</div>
+        <div class="report-watermark" aria-hidden="true">
+          <img class="report-watermark-logo" src="${esc(logoUrl)}" alt="">
+          <span class="report-watermark-wordmark">${watermarkQHtml}OPTION</span>
+        </div>
         <header class="report-heading">
           <img class="report-logo" src="${esc(logoUrl)}" width="56" height="56" alt="Qoption logo">
           <div class="report-brand">OPTION</div>

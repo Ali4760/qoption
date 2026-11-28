@@ -1564,7 +1564,17 @@
   box-shadow: 0 14px 42px rgba(0, 0, 0, 0.75);
 }
 #app-interface #notifOverlay.open {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#app-interface #notifOverlay .overlay-header {
+  flex-shrink: 0;
+}
+#app-interface #notifList {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: min(380px, 58dvh);
 }
 #app-interface #msgOverlay.open {
   display: grid;
@@ -2109,27 +2119,9 @@
     height: 28px;
     object-fit: contain;
     display: block;
-    transition: transform 0.18s ease, filter 0.18s ease;
   }
   #app-interface .bottom-nav-item.active {
     color: var(--iq-green);
-  }
-  #app-interface .bottom-nav-item.active .bottom-nav-logo {
-    transform: scale(1.06);
-  }
-  #app-interface .bottom-nav-item.active::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: 22%;
-    right: 22%;
-    height: 2.5px;
-    border-radius: 0 0 4px 4px;
-    background: var(--iq-green);
-    box-shadow: 0 0 10px rgba(31, 214, 164, 0.75);
-  }
-  #app-interface .bottom-nav-item.logo-only.active::before {
-    box-shadow: none;
   }
   #app-interface .right-sidebar .control-group,
   #app-interface .right-sidebar .profit-info,

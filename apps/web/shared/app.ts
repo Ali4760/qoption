@@ -385,6 +385,21 @@ async function fetchLiveMarketQuotes() {
   updateClientQuoteDisplays();
 }
 
+function syncNotifListHeight() {
+  const overlay = root.querySelector<HTMLElement>('#notifOverlay');
+  const listEl = root.querySelector<HTMLElement>('#notifList');
+  if (!overlay?.classList.contains('open') || !listEl) return;
+  const items = Array.from(listEl.querySelectorAll<HTMLElement>('.notif-item'));
+  if (items.length <= 4) {
+    listEl.style.maxHeight = '';
+    return;
+  }
+  const heightOfFour = items.slice(0, 4).reduce((sum, item) => sum + item.offsetHeight, 0);
+  if (heightOfFour > 0) {
+    listEl.style.maxHeight = `${Math.min(heightOfFour, Math.floor(window.innerHeight * 0.65))}px`;
+  }
+}
+
 function renderClientNotificationsUi(animate = true) {
   if (!home) return;
   const unread = clientState.notifications.filter(n => isNotifUnread(n, home!)).length;
@@ -396,6 +411,7 @@ function renderClientNotificationsUi(animate = true) {
   }
   const listEl = root.querySelector<HTMLElement>('#notifList');
   if (listEl) listEl.innerHTML = renderNotificationsOverlayList(home, clientState);
+  syncNotifListHeight();
   const banners = root.querySelector<HTMLElement>('#notifBanners');
   const bell = animate ? root.querySelector<HTMLElement>('[data-action="client-toggle-notif"]') : null;
   if (banners) updateNotifBanners(banners, bell, home, clientState);
@@ -867,6 +883,7 @@ async function start() {
               void loadClientMessages();
             } else {
               root.querySelector('#notifOverlay')?.classList.add('open');
+              syncNotifListHeight();
             }
             url.searchParams.delete('androidNotification');
             history.replaceState(history.state, '', url);
@@ -893,6 +910,7 @@ type ClientBundle = { data: { profile: Profile; wallet: Wallet | null; activity:
 type OverviewData = {
   clients: number;
   trades: number;
+  totalClientAssets?: number;
   deposits: number;
   withdrawals: number;
   invitationCode?: string;
@@ -934,10 +952,17 @@ function buildClientDetailHtml(bundle: ClientBundle) {
 
 const overviewCards = [
   ['clients', 'Clients in your scope'],
-  ['trades', 'Open trades'],
+  ['totalClientAssets', 'Total client assets'],
   ['deposits', 'Pending deposits'],
   ['withdrawals', 'Pending withdrawals'],
 ] as const;
+
+function formatOverviewMetric(key: typeof overviewCards[number][0], values: OverviewData) {
+  if (key === 'totalClientAssets') {
+    return typeof values.totalClientAssets === 'number' ? '₹' + credits(values.totalClientAssets) : '—';
+  }
+  return Number(values[key] || 0).toLocaleString();
+}
 
 const invitationCards = [
   { kind: 'standard', key: 'invitationCode', title: 'Client Invitation Code', copy: 'Copy code', description: 'Share this code with new clients to register under your management.' },
@@ -973,8 +998,9 @@ function buildOverviewHtml(values: OverviewData) {
     overviewCards.map(([key, name]) => {
       const allowed = nav().some(item => item[0] === key);
       const tag = allowed ? 'a' : 'article';
+      const foot = allowed ? 'View ' + key + ' ↗' : (key === 'totalClientAssets' ? 'Combined client balance' : 'Current total');
       return '<' + tag + ' class="metric admin-metric"' + (allowed ? ' href="' + adminPath(key) + '" data-nav="' + key + '"' : '') + '><small>' + name + '</small><strong data-metric="' + key + '">' +
-        Number(values[key] || 0).toLocaleString() + '</strong><span class="admin-metric-foot">' + (allowed ? 'View ' + key + ' ↗' : 'Current total') +
+        formatOverviewMetric(key, values) + '</strong><span class="admin-metric-foot">' + foot +
         '</span></' + tag + '>';
     }).join('') + '</div>' + cards.map(card => invitationCardHtml(card, values[card.key] || '')).join('');
 }
@@ -1199,11 +1225,29 @@ function buildAdminHtml(targetRoute: string, payload: unknown): string {
   return buildAuditHtml(rows);
 }
 
+async function fetchTotalClientAssets(): Promise<number> {
+  let cursor: string | null = null;
+  let total = 0;
+  for (let i = 0; i < 50; i++) {
+    const pageRes: Page = await api.call<Page>('admin.clients', { cursor, limit: 100, search: '' });
+    for (const row of pageRes.rows) total += Number(row.balance ?? 0);
+    if (!pageRes.cursor || !pageRes.rows.length) break;
+    cursor = pageRes.cursor;
+  }
+  return total;
+}
+
 async function fetchAdminPayload(targetRoute: string, current: List): Promise<AdminPayload> {
   if (targetRoute === 'overview') {
     const requestedRevision = invitationRevision;
     const fundedInvitationUpdates = prevAdminSync.fundedInvitationUpdates;
-    const values = await api.call<OverviewData>('admin.dashboard');
+    const [values, computedAssets] = await Promise.all([
+      api.call<OverviewData>('admin.dashboard'),
+      fetchTotalClientAssets().catch(() => undefined),
+    ]);
+    if (values.totalClientAssets === undefined && computedAssets !== undefined) {
+      values.totalClientAssets = computedAssets;
+    }
     setAdminBadges(values.deposits, values.withdrawals);
     return { payload: values, rows: [], next: null, invitationRevision: requestedRevision, fundedInvitationUpdates };
   }
@@ -1290,7 +1334,7 @@ function patchAdminDom(targetRoute: string, payload: unknown): boolean {
     for (const [key] of overviewCards) {
       const el = root.querySelector<HTMLElement>('[data-metric="' + key + '"]');
       if (!el) return false;
-      const formatted = Number(values[key] || 0).toLocaleString();
+      const formatted = formatOverviewMetric(key, values);
       if (el.textContent !== formatted) el.textContent = formatted;
     }
     for (const card of invitationCards) updateInvitationCard(card.kind, values[card.key] || '');
@@ -2002,6 +2046,7 @@ root.addEventListener('click', async event => {
       case 'client-toggle-notif':
         root.querySelector('#msgOverlay')?.classList.remove('open');
         root.querySelector('#notifOverlay')?.classList.toggle('open');
+        syncNotifListHeight();
         break;
       case 'client-contact-support':
       case 'client-toggle-msgs': {
