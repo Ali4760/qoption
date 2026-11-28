@@ -18,7 +18,8 @@ import java.util.Map;
 import java.util.UUID;
 
 public final class QoptionMessagingService extends FirebaseMessagingService {
-    static final String CHANNEL = "qoption_alerts";
+    static final String LEGACY_CHANNEL = "qoption_alerts";
+    static final String CHANNEL = "qoption_alerts_high";
     static final String ACCOUNT = "client_uid";
     static final String INBOX = "qoption_notification_id";
     static final String TOKEN_CHANGED = "com.qoption.app.TOKEN_CHANGED";
@@ -44,8 +45,16 @@ public final class QoptionMessagingService extends FirebaseMessagingService {
 
     static void createChannel(Context context) {
         if (Build.VERSION.SDK_INT >= 26) {
-            notificationManager(context).createNotificationChannel(new NotificationChannel(
-                CHANNEL, context.getString(R.string.alerts_channel), NotificationManager.IMPORTANCE_DEFAULT));
+            NotificationManager manager = notificationManager(context);
+            // Android locks a channel's importance on first creation, so retire the old default-importance channel.
+            manager.deleteNotificationChannel(LEGACY_CHANNEL);
+            NotificationChannel channel = new NotificationChannel(
+                CHANNEL, context.getString(R.string.alerts_channel), NotificationManager.IMPORTANCE_HIGH);
+            channel.enableVibration(true);
+            channel.enableLights(true);
+            channel.setShowBadge(true);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+            manager.createNotificationChannel(channel);
         }
     }
 
@@ -83,7 +92,7 @@ public final class QoptionMessagingService extends FirebaseMessagingService {
             .setAction("com.qoption.app.OPEN_NOTIFICATION." + id)
             .putExtra(INBOX, id)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent tap = PendingIntent.getActivity(this, 0, open,
+        PendingIntent tap = PendingIntent.getActivity(this, id.hashCode(), open,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         Notification publicVersion = builder()
@@ -96,10 +105,10 @@ public final class QoptionMessagingService extends FirebaseMessagingService {
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(new Notification.BigTextStyle().bigText(body))
+            .setCategory(Notification.CATEGORY_MESSAGE)
             .setContentIntent(tap)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
-            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .build();
         if (uid.equals(settings(this).getString(ACCOUNT, ""))) notificationManager(this).notify(id, ALERT, alert);
@@ -108,6 +117,6 @@ public final class QoptionMessagingService extends FirebaseMessagingService {
     @SuppressWarnings("deprecation")
     private Notification.Builder builder() {
         if (Build.VERSION.SDK_INT >= 26) return new Notification.Builder(this, CHANNEL);
-        return new Notification.Builder(this).setDefaults(Notification.DEFAULT_ALL);
+        return new Notification.Builder(this).setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL);
     }
 }

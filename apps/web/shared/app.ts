@@ -857,7 +857,15 @@ async function start() {
         if (latest === authVersion && !admin && isAndroidApp) {
           const url = new URL(location.href);
           if (url.searchParams.has('androidNotification')) {
-            root.querySelector('#notifOverlay')?.classList.add('open');
+            const notifId = url.searchParams.get('androidNotification') || '';
+            if (notifId.startsWith('msg_')) {
+              const overlay = root.querySelector('#msgOverlay');
+              overlay?.classList.add('open');
+              renderClientMessagesUi();
+              void loadClientMessages();
+            } else {
+              root.querySelector('#notifOverlay')?.classList.add('open');
+            }
             url.searchParams.delete('androidNotification');
             history.replaceState(history.state, '', url);
             void hydrateClientSidebarData();
