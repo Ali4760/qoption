@@ -2,6 +2,7 @@ package com.qoption.app;
 
 import android.Manifest;
 import android.app.AlertDialog;
+import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.Context;
@@ -17,6 +18,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.service.notification.StatusBarNotification;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -41,6 +43,7 @@ import androidx.webkit.WebViewFeature;
 
 import com.google.firebase.messaging.FirebaseMessaging;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -49,6 +52,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 
 public final class MainActivity extends ComponentActivity {
@@ -338,6 +343,9 @@ public final class MainActivity extends ComponentActivity {
                         : new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null));
                     startActivity(settings);
                     break;
+                case "syncNotifications":
+                    syncActiveNotifications(message.optJSONArray("ids"), message.optBoolean("complete", false));
+                    break;
                 case "csv":
                     export(message.optString("filename"), message.optString("csv"));
                     break;
@@ -346,6 +354,23 @@ public final class MainActivity extends ComponentActivity {
             }
         } catch (JSONException | android.content.ActivityNotFoundException ignored) {
             // The website can continue if an optional native action is unavailable.
+        }
+    }
+
+    private void syncActiveNotifications(JSONArray ids, boolean complete) {
+        if (!complete || ids == null) return;
+        Set<String> valid = new HashSet<>();
+        for (int i = 0; i < ids.length(); i++) {
+            String id = ids.optString(i, "");
+            if (!id.isEmpty()) valid.add(id);
+        }
+        NotificationManager manager = QoptionMessagingService.notificationManager(this);
+        for (StatusBarNotification active : manager.getActiveNotifications()) {
+            if (active.getId() != QoptionMessagingService.ALERT) continue;
+            String tag = active.getTag();
+            if (tag != null && !valid.contains(tag)) {
+                manager.cancel(tag, QoptionMessagingService.ALERT);
+            }
         }
     }
 

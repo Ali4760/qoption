@@ -793,8 +793,10 @@ async function adminMessageDelete(user: Actor, data: Data) {
   const result = await mutate(user, data, 'admin.message.delete', [id], async tx => {
     await checkStaff(tx, user, 'admin');
     const ref = db.collection('messages').doc(id);
-    const notifRef = db.collection('notifications').doc('msg_' + id);
-    const [msgDoc, notifDoc] = await Promise.all([tx.get(ref), tx.get(notifRef)]);
+    const notifId = 'msg_' + id;
+    const notifRef = db.collection('notifications').doc(notifId);
+    const pushJobRef = db.collection('androidPushJobs').doc(notifId);
+    const [msgDoc, notifDoc, pushJobDoc] = await Promise.all([tx.get(ref), tx.get(notifRef), tx.get(pushJobRef)]);
     if (!msgDoc.exists) fail('not-found', 'Message not found.');
     targetUid = String(msgDoc.get('uid') || '');
     const clientRef = profile(targetUid);
@@ -809,8 +811,15 @@ async function adminMessageDelete(user: Actor, data: Data) {
       ? await tx.get(own('messages', targetUid).orderBy('createdAt', 'desc').orderBy(FieldPath.documentId(), 'desc').limit(20))
       : null;
 
+    const now = Date.now();
     tx.delete(ref);
     if (notifDoc.exists) tx.delete(notifRef);
+    if (msgDoc.get('sender') === 'Support' || notifDoc.exists || pushJobDoc.exists) {
+      if (pushJobDoc.exists) tx.delete(pushJobRef);
+      tx.set(db.collection('androidPushJobs').doc('cancel_' + notifId + '_' + now), {
+        uid: targetUid, notificationId: notifId, action: 'cancel', createdAt: now,
+      });
+    }
     if ((isLatestMarker || isReadMarker) && recentSnap) {
       const prevClientMsg = recentSnap.docs.find(doc => doc.id !== id && doc.get('sender') === 'You');
       if (isLatestMarker) {
@@ -824,7 +833,7 @@ async function adminMessageDelete(user: Actor, data: Data) {
       else if (readDoc.exists) tx.delete(readRef);
     }
     const preview = String(msgDoc.get('message') || '').trim().slice(0, 80);
-    audit(tx, user, targetUid, 'Message deleted', `Deleted message (${String(msgDoc.get('sender') || 'Support')}): ${preview}`, Date.now());
+    audit(tx, user, targetUid, 'Message deleted', `Deleted message (${String(msgDoc.get('sender') || 'Support')}): ${preview}`, now);
     return { id, deleted: true };
   });
   await bumpSync({ messagesAt: FieldValue.increment(1), auditAt: Date.now() }, targetUid ? [targetUid] : []);
@@ -1272,13 +1281,27 @@ export const deliverAndroidPush = onDocumentCreated({ document: 'androidPushJobs
   if (local || !event.data) return;
   const job = event.data.ref;
   const id = event.params.id;
-  const [pending, notification] = await Promise.all([job.get(), db.collection('notifications').doc(id).get()]);
+  const pending = await job.get();
   if (!pending.exists) return;
   const uid = String(pending.get('uid') || '');
+  const action = String(pending.get('action') || '');
+  const targetId = action === 'cancel' ? String(pending.get('notificationId') || '') : id;
   const ttl = 24 * 60 * 60 * 1000 - (Date.now() - Number(pending.get('createdAt') || 0));
-  if (ttl <= 0 || !notification.exists || notification.get('uid') !== uid) {
+  if (ttl <= 0 || !uid || !targetId) {
     await job.delete();
     return;
+  }
+
+  let payload: Record<string, string>;
+  if (action === 'cancel') {
+    payload = { id: targetId, uid, action: 'cancel' };
+  } else {
+    const notification = await db.collection('notifications').doc(targetId).get();
+    if (!notification.exists || notification.get('uid') !== uid) {
+      await job.delete();
+      return;
+    }
+    payload = { id: targetId, uid, title: String(notification.get('title')), body: String(notification.get('message')) };
   }
 
   const devices = (await db.collection('androidPushDevices').where('uid', '==', uid).limit(100).get()).docs;
@@ -1286,7 +1309,7 @@ export const deliverAndroidPush = onDocumentCreated({ document: 'androidPushJobs
     const tokens = devices.map(device => String(device.get('token')));
     const batch = await getMessaging().sendEachForMulticast({
       tokens,
-      data: { id, uid, title: String(notification.get('title')), body: String(notification.get('message')) },
+      data: payload,
       android: { priority: 'high', ttl },
     });
     const unregistered = new Set(['messaging/registration-token-not-registered', 'messaging/invalid-registration-token']);
@@ -1304,7 +1327,7 @@ export const deliverAndroidPush = onDocumentCreated({ document: 'androidPushJobs
           if (current.get('uid') === uid && current.get('token') === tokens[index]) tx.delete(device);
         });
       } else {
-        logger.error('Android notification could not be sent', { notificationId: id, code });
+        logger.error('Android notification could not be sent', { notificationId: targetId, action: action || 'notify', code });
       }
     }));
     if (retry) throw new Error('Android notification delivery will be retried.');
@@ -1322,12 +1345,18 @@ async function adminNotificationDelete(user: Actor, data: Data) {
   const result = await mutate(user, data, 'admin.notifications.delete', [id], async tx => {
     await checkStaff(tx, user, role);
     const ref = db.collection('notifications').doc(id);
-    const doc = await tx.get(ref);
+    const pushJobRef = db.collection('androidPushJobs').doc(id);
+    const [doc, pushJobDoc] = await Promise.all([tx.get(ref), tx.get(pushJobRef)]);
     if (!doc.exists) fail('not-found', 'Notification not found.');
     targetUid = String(doc.get('uid') || '');
     checkScope(user, (await tx.get(profile(targetUid))).data());
+    const now = Date.now();
     tx.delete(ref);
-    audit(tx, user, targetUid, 'Notification removed', `Notification removed: ${String(doc.get('title') || id)}`, Date.now());
+    if (pushJobDoc.exists) tx.delete(pushJobRef);
+    tx.set(db.collection('androidPushJobs').doc('cancel_' + id + '_' + now), {
+      uid: targetUid, notificationId: id, action: 'cancel', createdAt: now,
+    });
+    audit(tx, user, targetUid, 'Notification removed', `Notification removed: ${String(doc.get('title') || id)}`, now);
     return { id, deleted: true };
   });
   await bumpSync({ auditAt: Date.now() }, [targetUid]);

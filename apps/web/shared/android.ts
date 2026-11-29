@@ -8,7 +8,7 @@ type AndroidBridge = {
 const bridge = (window as Window & { QoptionAndroid?: AndroidBridge }).QoptionAndroid;
 export const isAndroidApp = Boolean(bridge);
 
-function send(command: string, fields: Record<string, string> = {}) {
+function send(command: string, fields: Record<string, unknown> = {}) {
   if (!bridge) return false;
   bridge.postMessage(JSON.stringify({ command, ...fields }));
   return true;
@@ -57,6 +57,10 @@ export function connectAndroidPush(api: Awaited<ReturnType<typeof connect>>) {
       if (uid !== account) installation = currentToken = registeredToken = '';
       uid = account;
       send('signIn', { uid });
+    },
+    syncNotifications(ids: string[], complete: boolean) {
+      if (!uid) return;
+      send('syncNotifications', { ids, complete });
     },
     async signOut() {
       const account = uid;

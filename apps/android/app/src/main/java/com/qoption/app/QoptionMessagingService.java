@@ -23,7 +23,7 @@ public final class QoptionMessagingService extends FirebaseMessagingService {
     static final String ACCOUNT = "client_uid";
     static final String INBOX = "qoption_notification_id";
     static final String TOKEN_CHANGED = "com.qoption.app.TOKEN_CHANGED";
-    private static final int ALERT = 1;
+    static final int ALERT = 1;
 
     static SharedPreferences settings(Context context) {
         return context.getSharedPreferences("qoption_android", Context.MODE_PRIVATE);
@@ -82,6 +82,11 @@ public final class QoptionMessagingService extends FirebaseMessagingService {
         String id = data.get("id");
         if (uid == null || !uid.equals(settings(this).getString(ACCOUNT, "")) || id == null
                 || !id.matches("[A-Za-z0-9_-]{1,128}")) return;
+
+        if ("cancel".equals(data.get("action"))) {
+            notificationManager(this).cancel(id, ALERT);
+            return;
+        }
 
         createChannel(this);
         if (!canNotify(this)) return;

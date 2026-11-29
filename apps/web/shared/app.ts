@@ -463,6 +463,7 @@ async function hydrateClientSidebarData() {
       clientState.notifications = notifRes.rows.map(n => readIds.has(String(n.id)) ? { ...n, read: true } : n);
       clientLoaded.notifications = true;
       renderClientNotificationsUi(animate);
+      androidPush?.syncNotifications(clientState.notifications.map(n => String(n.id)), notifRes.rows.length < 55);
     }
   } catch { /* Non-fatal background sync. */ }
   await messagesRequest;
@@ -876,18 +877,21 @@ async function start() {
           const url = new URL(location.href);
           if (url.searchParams.has('androidNotification')) {
             const notifId = url.searchParams.get('androidNotification') || '';
-            if (notifId.startsWith('msg_')) {
-              const overlay = root.querySelector('#msgOverlay');
-              overlay?.classList.add('open');
-              renderClientMessagesUi();
-              void loadClientMessages();
-            } else {
-              root.querySelector('#notifOverlay')?.classList.add('open');
-              syncNotifListHeight();
-            }
             url.searchParams.delete('androidNotification');
             history.replaceState(history.state, '', url);
-            void hydrateClientSidebarData();
+            await hydrateClientSidebarData();
+            const exists = Boolean(notifId) && clientState.notifications.some(n => String(n.id) === notifId);
+            if (exists && latest === authVersion) {
+              if (notifId.startsWith('msg_')) {
+                const overlay = root.querySelector('#msgOverlay');
+                overlay?.classList.add('open');
+                renderClientMessagesUi();
+                overlay?.querySelector('textarea')?.focus();
+              } else {
+                root.querySelector('#notifOverlay')?.classList.add('open');
+                syncNotifListHeight();
+              }
+            }
           }
         }
       } catch (error) {
@@ -2982,6 +2986,9 @@ window.addEventListener('pageshow', event => {
 if (isAndroidApp) {
   checkAndroidReleaseWhen(() => !root.inert && !clientState.activeTrade && !clientTradeSubmitting
     && !root.querySelector('#tradeConfirmOverlay.open, #logoutConfirmOverlay.open'));
+  window.addEventListener('qoption-android-resume', () => {
+    if (!admin && access) void hydrateClientSidebarData();
+  });
   window.addEventListener('qoption-android-back', event => {
     const details = panel();
     if (details?.open) {
