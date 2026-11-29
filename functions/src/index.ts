@@ -738,7 +738,7 @@ async function message(user: Actor, data: Data, asStaff: boolean) {
       });
       tx.create(db.collection('androidPushJobs').doc(notifRef.id), { uid: target, createdAt: now });
     } else {
-      tx.update(client.ref, { latestSupportMessageId: ref.id });
+      tx.update(client.ref, { latestSupportMessageId: ref.id, supportNeedsReply: FieldValue.delete() });
     }
     return { id: ref.id };
   });
@@ -762,7 +762,8 @@ async function supportThread(user: Actor, data: Data) {
   checkScope(user, client);
   const thread = await page(own('messages', uid), data, ['admin.messages', user.uid, uid]);
   const marker = supportMessageMarker(client);
-  const containsUnread = marker && thread.rows.some((row: Data) => row.sender === 'You' && (marker === 'legacy' || row.id === marker));
+  const isFirstPage = !data.cursor;
+  const containsUnread = marker && (isFirstPage || thread.rows.some((row: Data) => row.sender === 'You' && (marker === 'legacy' || row.id === marker)));
   if (!containsUnread || (await supportReadRef(user.uid, uid).get()).get('marker') === marker) return thread;
   return { ...thread, supportUnreadMarker: marker };
 }
@@ -797,20 +798,30 @@ async function adminMessageDelete(user: Actor, data: Data) {
     if (!msgDoc.exists) fail('not-found', 'Message not found.');
     targetUid = String(msgDoc.get('uid') || '');
     const clientRef = profile(targetUid);
-    const clientDoc = await tx.get(clientRef);
+    const readRef = supportReadRef(user.uid, targetUid);
+    const [clientDoc, readDoc] = await Promise.all([tx.get(clientRef), tx.get(readRef)]);
     const client = clientDoc.data();
     checkScope(user, client);
 
     const isLatestMarker = client?.latestSupportMessageId === id;
-    const recentSnap = isLatestMarker
+    const isReadMarker = readDoc.get('marker') === id;
+    const recentSnap = isLatestMarker || isReadMarker
       ? await tx.get(own('messages', targetUid).orderBy('createdAt', 'desc').orderBy(FieldPath.documentId(), 'desc').limit(20))
       : null;
 
     tx.delete(ref);
     if (notifDoc.exists) tx.delete(notifRef);
-    if (isLatestMarker && recentSnap) {
+    if ((isLatestMarker || isReadMarker) && recentSnap) {
       const prevClientMsg = recentSnap.docs.find(doc => doc.id !== id && doc.get('sender') === 'You');
-      tx.update(clientRef, { latestSupportMessageId: prevClientMsg ? prevClientMsg.id : FieldValue.delete() });
+      if (isLatestMarker) {
+        tx.update(clientRef, {
+          latestSupportMessageId: prevClientMsg ? prevClientMsg.id : FieldValue.delete(),
+          supportNeedsReply: FieldValue.delete(),
+        });
+      }
+      const nextMarker = isLatestMarker ? prevClientMsg?.id : client?.latestSupportMessageId;
+      if (typeof nextMarker === 'string' && nextMarker) tx.set(readRef, { marker: nextMarker });
+      else if (readDoc.exists) tx.delete(readRef);
     }
     const preview = String(msgDoc.get('message') || '').trim().slice(0, 80);
     audit(tx, user, targetUid, 'Message deleted', `Deleted message (${String(msgDoc.get('sender') || 'Support')}): ${preview}`, Date.now());

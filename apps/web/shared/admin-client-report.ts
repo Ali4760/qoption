@@ -6,8 +6,9 @@ import './admin-client-report.css';
 import { credits, dateTime, errorMessage, esc } from './view';
 
 const watermarkColor = '#21466c';
+const watermarkOpacity = .085;
 const watermarkQHtml = startupQRaw.replace('<svg ', '<svg class="report-watermark-q" fill="currentColor" aria-hidden="true" ');
-const watermarkQPdfSvg = startupQRaw.replace(/<path\b/g, `<path fill="${watermarkColor}"`);
+const watermarkQPdfSvg = startupQRaw.replace(/<path\b/g, `<path fill="${watermarkColor}" fill-opacity="${watermarkOpacity}"`);
 
 const reportTitle = 'Client Performance Report';
 const activityNote = 'The date range uses trade placement and funding request dates. Funding totals include approved requests. Trading P&L uses settled trades, and win rate counts wins and losses. The balance is current when the report is generated.';
@@ -103,12 +104,12 @@ function reportDocument(report: ClientReport, logo: string): TDocumentDefinition
     images: { qoptionLogo: logo },
     background: (_page, pageSize) => ({
       stack: [
-        { image: 'qoptionLogo', width: 156, alignment: 'center', opacity: .085, margin: [0, 0, 0, 8] },
+        { image: 'qoptionLogo', width: 156, alignment: 'center', opacity: watermarkOpacity, margin: [0, 0, 0, 8] },
         {
           columns: [
             { width: '*', text: '' },
-            { svg: watermarkQPdfSvg, width: 79, height: 46, opacity: .085, margin: [0, 10, 0, 0] },
-            { text: 'OPTION', width: 'auto', fontSize: 64, bold: true, color: watermarkColor, opacity: .085 },
+            { svg: watermarkQPdfSvg, width: 78, height: 45, margin: [0, 7, 0, 0] },
+            { text: 'OPTION', width: 'auto', fontSize: 64, bold: true, color: watermarkColor, opacity: watermarkOpacity },
             { width: '*', text: '' },
           ],
           columnGap: 3,
