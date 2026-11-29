@@ -602,6 +602,18 @@ export function buildClientShellHtml(home: Home, state: ClientState) {
       </div>
     </div>
 
+    <!-- App Update Confirmation Modal -->
+    <div id="appUpdateConfirmOverlay" class="replica-modal-backdrop" data-action="client-close-app-update">
+      <div class="alert-box" data-stop-prop="1">
+        <div style="font-weight:800;font-size:16px;text-transform:uppercase;margin-bottom:10px;">Update Available</div>
+        <div id="appUpdateConfirmMsg" style="font-size:13px;color:var(--iq-muted);margin-bottom:18px;line-height:1.45;">A new version of Qoption has been released. Would you like to download and install it now?</div>
+        <div class="trade-confirm-actions">
+          <button type="button" class="btn-confirm cancel" data-action="client-close-app-update">Later</button>
+          <button type="button" class="btn-confirm go up" data-action="client-confirm-app-update">Download</button>
+        </div>
+      </div>
+    </div>
+
   </div>`;
 }
 
@@ -1060,6 +1072,7 @@ export function renderAndroidUpdateWrapHtml() {
   if (!isAndroidApp) return '';
   const upd = getAndroidAppUpdateState();
   const downloading = upd.status === 'downloading';
+  const busy = downloading || upd.checking;
   const badge = upd.available
     ? '<span class="update-release-badge">New version released</span>'
     : '';
@@ -1071,9 +1084,11 @@ export function renderAndroidUpdateWrapHtml() {
   } else if (upd.checked && upd.installedVersionName) {
     meta = `<div class="profile-update-meta">Current version v${esc(upd.installedVersionName)} · Up to date</div>`;
   }
-  const label = downloading ? `DOWNLOADING ${upd.progress > 0 ? upd.progress + '%' : '…'}` : 'UPDATE APP';
+  const label = downloading
+    ? `DOWNLOADING ${upd.progress > 0 ? upd.progress + '%' : '…'}`
+    : upd.checking ? 'CHECKING…' : 'CHECK FOR UPDATE';
   return `<div id="profileUpdateWrap" class="profile-update-wrap">
-    <button type="button" class="replica-support-btn profile-update-app${upd.available ? ' has-update' : ''}" data-action="android-update-app" ${downloading ? 'disabled' : ''}>
+    <button type="button" class="replica-support-btn profile-update-app${upd.available ? ' has-update' : ''}" data-action="android-update-app" ${busy ? 'disabled' : ''}>
       <span class="profile-update-label">${clientIcons.download} ${label}</span>
       ${badge}
     </button>
@@ -1139,6 +1154,10 @@ export function isMessageNotif(n: Row) {
   return String(n.type || '').toUpperCase() === 'MESSAGE';
 }
 
+export function isUpdateNotif(n: Row) {
+  return String(n.type || '').toUpperCase() === 'APP_UPDATE';
+}
+
 export function renderNotificationsOverlayList(home: Home, state: ClientState) {
   if (!state.notifications.length) {
     return '<div style="padding:22px;text-align:center;color:var(--iq-muted);font-size:12px;font-weight:700;">No notifications</div>';
@@ -1146,12 +1165,17 @@ export function renderNotificationsOverlayList(home: Home, state: ClientState) {
   return state.notifications.map(n => {
     const unread = isNotifUnread(n, home);
     const isMsg = isMessageNotif(n);
+    const isUpd = !isMsg && isAndroidApp && isUpdateNotif(n);
+    const tapAttr = isMsg
+      ? ` data-action="client-open-msg-notif" data-id="${esc(n.id)}" role="button" tabindex="0"`
+      : isUpd ? ` data-action="client-open-update-notif" data-id="${esc(n.id)}" role="button" tabindex="0"` : '';
+    const ctaText = isMsg ? ' · Open Support Chat' : isUpd ? ' · Check for Update' : '';
     return `
-      <div class="notif-item${unread ? ' unread' : ''}${isMsg ? ' notif-item-msg' : ''}" style="opacity:${unread ? 1 : 0.62}"${isMsg ? ` data-action="client-open-msg-notif" data-id="${esc(n.id)}" role="button" tabindex="0"` : ''}>
+      <div class="notif-item${unread ? ' unread' : ''}${isMsg || isUpd ? ' notif-item-msg' : ''}" style="opacity:${unread ? 1 : 0.62}"${tapAttr}>
         <div class="notif-title">${esc(n.title || 'Notification')}</div>
         <div class="notif-body">${esc(n.message || '')}</div>
         <div class="notif-foot">
-          <div class="notif-time">${esc(dateTime(n.createdAt))}${isMsg ? ' · Open Support Chat' : ''}</div>
+          <div class="notif-time">${esc(dateTime(n.createdAt))}${ctaText}</div>
           ${unread
             ? `<button type="button" class="notif-mark-btn" data-action="client-mark-notif-read" data-id="${esc(n.id)}">Mark as Read</button>`
             : '<span class="notif-read-tag">Read</span>'}
@@ -1162,19 +1186,23 @@ export function renderNotificationsOverlayList(home: Home, state: ClientState) {
 
 function renderNotifBannerHtml(n: Row) {
   const isMsg = isMessageNotif(n);
+  const isUpd = !isMsg && isAndroidApp && isUpdateNotif(n);
+  const tapAttr = isMsg
+    ? ` data-action="client-open-msg-notif" data-id="${esc(n.id)}" role="button" tabindex="0"`
+    : isUpd ? ` data-action="client-open-update-notif" data-id="${esc(n.id)}" role="button" tabindex="0"` : '';
   return `
-    <div class="notif-banner-card${isMsg ? ' notif-banner-msg' : ''}" data-notification-id="${esc(n.id)}"${isMsg ? ` data-action="client-open-msg-notif" data-id="${esc(n.id)}" role="button" tabindex="0"` : ''}>
+    <div class="notif-banner-card${isMsg || isUpd ? ' notif-banner-msg' : ''}" data-notification-id="${esc(n.id)}"${tapAttr}>
       <div class="notif-banner-head">
         <div class="notif-banner-label">
           <span class="notif-banner-icon" aria-hidden="true">${isMsg ? clientIcons.headset : clientIcons.bell}</span>
-          <span>${isMsg ? 'Support Message' : 'Notification'}</span>
+          <span>${isMsg ? 'Support Message' : isUpd ? 'App Update' : 'Notification'}</span>
         </div>
         <span class="notif-banner-time">${esc(dateTime(n.createdAt))}</span>
       </div>
       <div class="notif-banner-title">${esc(n.title || 'Notification')}</div>
       <div class="notif-banner-body">${esc(n.message || '')}</div>
       <div class="notif-banner-actions">
-        ${isMsg ? '<span class="notif-banner-cta">Click to open Support Chat</span>' : ''}
+        ${isMsg ? '<span class="notif-banner-cta">Click to open Support Chat</span>' : isUpd ? '<span class="notif-banner-cta">Tap to check &amp; update app</span>' : ''}
         <button type="button" class="replica-primary-btn notif-banner-btn" data-action="client-mark-notif-read" data-id="${esc(n.id)}">Mark as Read</button>
       </div>
     </div>

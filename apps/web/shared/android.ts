@@ -28,33 +28,56 @@ export function connectAndroidPush(api: Awaited<ReturnType<typeof connect>>) {
   let installation = '';
   let currentToken = '';
   let registeredToken = '';
+  let registeredVersionCode = 0;
   let saving = Promise.resolve();
 
   function clear() {
     uid = installation = currentToken = registeredToken = '';
+    registeredVersionCode = 0;
     send('signOut');
   }
 
-  bridge.addEventListener('message', ({ data }) => {
-    const message = JSON.parse(data) as { type: string; uid: string; installation: string; token?: string };
-    if (message.type !== 'registration' || !uid || message.uid !== uid) return;
-    installation = message.installation;
-    if (!message.token) return;
-    currentToken = message.token;
+  function pushRegistration() {
+    if (!uid || !installation || !currentToken) return;
+    const versionCode = installedAndroidInfo?.versionCode ?? 0;
+    if (currentToken === registeredToken && (versionCode <= 0 || versionCode === registeredVersionCode)) return;
     const account = uid;
     const device = installation;
     const token = currentToken;
     saving = saving.then(async () => {
-      if (uid !== account || api.auth.currentUser?.uid !== account || token !== currentToken || token === registeredToken) return;
-      await api.call('androidPush.register', { installation: device, token });
-      if (uid === account) registeredToken = token;
+      if (uid !== account || api.auth.currentUser?.uid !== account || token !== currentToken) return;
+      const latestCode = installedAndroidInfo?.versionCode ?? versionCode;
+      if (token === registeredToken && (latestCode <= 0 || latestCode === registeredVersionCode)) return;
+      await api.call('androidPush.register', latestCode > 0
+        ? { installation: device, token, versionCode: latestCode }
+        : { installation: device, token });
+      if (uid === account) {
+        registeredToken = token;
+        if (latestCode > 0) registeredVersionCode = latestCode;
+      }
     }).catch(() => { /* Try again when the app returns to the foreground. */ });
+  }
+
+  bridge.addEventListener('message', ({ data }) => {
+    const message = JSON.parse(data) as { type: string; uid?: string; installation?: string; token?: string; versionCode?: number };
+    if (message.type === 'appInfo' && typeof message.versionCode === 'number') {
+      pushRegistration();
+      return;
+    }
+    if (message.type !== 'registration' || !uid || message.uid !== uid) return;
+    installation = message.installation || '';
+    if (!message.token) return;
+    currentToken = message.token;
+    pushRegistration();
   });
 
   return {
     setUser(account: string | undefined) {
       if (!account) { clear(); return; }
-      if (uid !== account) installation = currentToken = registeredToken = '';
+      if (uid !== account) {
+        installation = currentToken = registeredToken = '';
+        registeredVersionCode = 0;
+      }
       uid = account;
       send('signIn', { uid });
     },
@@ -97,6 +120,7 @@ export type AndroidAppUpdateState = {
   progress: number;
   message: string;
   checked: boolean;
+  checking: boolean;
 };
 
 let installedAndroidInfo: { versionCode: number; versionName: string } | null = null;
@@ -105,7 +129,8 @@ let androidUpdateStatus: AndroidUpdateStatus = 'idle';
 let androidUpdateProgress = 0;
 let androidUpdateMessage = '';
 let androidReleaseChecked = false;
-let triggerReleaseCheck: (() => void) | null = null;
+let androidReleaseChecking = false;
+let triggerReleaseCheck: (() => Promise<AndroidAppUpdateState>) | null = null;
 
 function notifyAndroidUpdateState() {
   window.dispatchEvent(new Event('qoption-android-update-state'));
@@ -124,6 +149,7 @@ export function getAndroidAppUpdateState(): AndroidAppUpdateState {
     progress: androidUpdateProgress,
     message: androidUpdateMessage,
     checked: androidReleaseChecked,
+    checking: androidReleaseChecking,
   };
 }
 
@@ -137,10 +163,11 @@ export function startAndroidAppUpdate() {
   return send('downloadAppUpdate', { url: latestAndroidRelease.apkUrl });
 }
 
-export function checkAndroidAppUpdateNow() {
-  if (!bridge) return;
+export async function checkAndroidAppUpdateNow(): Promise<AndroidAppUpdateState> {
+  if (!bridge) return getAndroidAppUpdateState();
   send('getAppInfo');
-  triggerReleaseCheck?.();
+  if (triggerReleaseCheck) return triggerReleaseCheck();
+  return getAndroidAppUpdateState();
 }
 
 export function checkAndroidReleaseWhen(isSafe: () => boolean) {
@@ -186,34 +213,43 @@ export function watchAndroidRelease() {
     reloadTimer = window.setTimeout(reloadWhenSafe, 2000);
   }
 
-  async function check(force = false) {
-    if (document.hidden || !navigator.onLine || checking) return;
-    if (newRelease) { reloadWhenSafe(); return; }
-    if (!force && Date.now() - lastChecked < 5000) return;
+  async function check(force = false): Promise<AndroidAppUpdateState> {
+    if (document.hidden || !navigator.onLine) return getAndroidAppUpdateState();
+    if (newRelease) { reloadWhenSafe(); return getAndroidAppUpdateState(); }
+    if (checking || (!force && Date.now() - lastChecked < 5000)) return getAndroidAppUpdateState();
     checking = true;
     lastChecked = Date.now();
+    if (force) {
+      androidReleaseChecking = true;
+      notifyAndroidUpdateState();
+    }
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 5000);
     try {
       const response = await fetch('/qoption-release.json', { cache: 'no-store', signal: controller.signal });
-      if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return;
+      if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return getAndroidAppUpdateState();
       const manifest = await response.json() as { release?: string; android?: Partial<AndroidReleaseMeta> };
       const android = manifest.android;
       if (android && typeof android.versionCode === 'number' && typeof android.versionName === 'string' && typeof android.apkUrl === 'string') {
         latestAndroidRelease = { versionCode: android.versionCode, versionName: android.versionName, apkUrl: android.apkUrl };
       }
       androidReleaseChecked = true;
-      notifyAndroidUpdateState();
       const latest = manifest.release;
       if (latest && latest !== release) {
         newRelease = latest;
         reloadWhenSafe();
       }
     } catch { /* The next foreground check retries after a connection failure. */ }
-    finally { window.clearTimeout(timeout); checking = false; }
+    finally {
+      window.clearTimeout(timeout);
+      checking = false;
+      androidReleaseChecking = false;
+      notifyAndroidUpdateState();
+    }
+    return getAndroidAppUpdateState();
   }
 
-  triggerReleaseCheck = () => { void check(true); };
+  triggerReleaseCheck = () => check(true);
 
   bridge.addEventListener('message', ({ data }) => {
     try {

@@ -880,13 +880,17 @@ async function start() {
             url.searchParams.delete('androidNotification');
             history.replaceState(history.state, '', url);
             await hydrateClientSidebarData();
-            const exists = Boolean(notifId) && clientState.notifications.some(n => String(n.id) === notifId);
-            if (exists && latest === authVersion) {
+            const matchedNotif = notifId ? clientState.notifications.find(n => String(n.id) === notifId) : undefined;
+            if (matchedNotif && latest === authVersion) {
               if (notifId.startsWith('msg_')) {
                 const overlay = root.querySelector('#msgOverlay');
                 overlay?.classList.add('open');
                 renderClientMessagesUi();
                 overlay?.querySelector('textarea')?.focus();
+              } else if (notifId.startsWith('update_') || String(matchedNotif.type || '').toUpperCase() === 'APP_UPDATE') {
+                go(clientPaths.profile);
+                const upd = await checkAndroidAppUpdateNow();
+                if (upd.available) openAppUpdateConfirmModal(upd);
               } else {
                 root.querySelector('#notifOverlay')?.classList.add('open');
                 syncNotifListHeight();
@@ -1902,15 +1906,23 @@ root.addEventListener('click', async event => {
       }
       case 'android-notification-settings': openAndroidNotificationSettings(); break;
       case 'android-update-app': {
-        const update = getAndroidAppUpdateState();
+        const update = await checkAndroidAppUpdateNow();
         if (update.available) {
-          startAndroidAppUpdate();
+          openAppUpdateConfirmModal(update);
         } else {
-          checkAndroidAppUpdateNow();
-          toast(update.checked ? 'Qoption is up to date.' : 'Checking for updates…');
+          toast(update.installedVersionName
+            ? `You are on the latest version (v${update.installedVersionName}).`
+            : 'Qoption is up to date.');
         }
         break;
       }
+      case 'client-close-app-update':
+        root.querySelector('#appUpdateConfirmOverlay')?.classList.remove('open');
+        break;
+      case 'client-confirm-app-update':
+        root.querySelector('#appUpdateConfirmOverlay')?.classList.remove('open');
+        startAndroidAppUpdate();
+        break;
       case 'registration': registration = !registration; showAuth(); break;
       case 'password-visibility': {
         const password = root.querySelector<HTMLInputElement>('#login-password');
@@ -2093,6 +2105,23 @@ root.addEventListener('click', async event => {
             void api.call('notifications.read', { id, requestId: crypto.randomUUID() }).catch(() => { /* Non-fatal background read. */ });
           }
         }
+        break;
+      }
+      case 'client-open-update-notif': {
+        const id = String(target.dataset.id || '').trim();
+        root.querySelector('#notifOverlay')?.classList.remove('open');
+        if (id && home) {
+          const existing = clientState.notifications.find(n => String(n.id) === id);
+          if (existing && isNotifUnread(existing, home)) {
+            clientState.notifications = clientState.notifications.map(n => String(n.id) === id ? { ...n, read: true } : n);
+            renderClientNotificationsUi();
+            void api.call('notifications.read', { id, requestId: crypto.randomUUID() }).catch(() => { /* Non-fatal background read. */ });
+          }
+        }
+        go(clientPaths.profile);
+        const upd = await checkAndroidAppUpdateNow();
+        if (upd.available) openAppUpdateConfirmModal(upd);
+        else toast(upd.installedVersionName ? `You are on the latest version (v${upd.installedVersionName}).` : 'Qoption is up to date.');
         break;
       }
       case 'client-close-overlays':
@@ -2342,7 +2371,7 @@ root.addEventListener('click', async event => {
           '<button type="button" class="adj-btn" data-action="adj-type" data-adj="deduct">⊖ Deduct</button>' +
           '</div>' +
           '<label>AMOUNT<div class="amount-with-prefix"><span class="amount-prefix">₹</span>' +
-          '<input name="amount" type="number" step=".01" min=".01" max="100000" placeholder="Enter amount" required></div></label>' +
+          '<input name="amount" type="number" step=".01" min=".01" max="1000000" placeholder="Enter amount" required></div></label>' +
           '<label>NOTE<textarea name="reason" placeholder="Optional note for the audit trail" maxlength="240" style="min-height:70px"></textarea></label>' +
           '</div>' +
           '<div class="button-row balance-modal-footer"><button type="button" class="button secondary compact" data-action="close">Cancel</button>' +
@@ -2993,9 +3022,19 @@ window.addEventListener('pageshow', event => {
   }
   if (access) void render();
 });
+function openAppUpdateConfirmModal(update: ReturnType<typeof getAndroidAppUpdateState>) {
+  const overlay = root.querySelector<HTMLElement>('#appUpdateConfirmOverlay');
+  const msg = root.querySelector<HTMLElement>('#appUpdateConfirmMsg');
+  if (!overlay || !msg) return;
+  const installed = update.installedVersionName ? `v${update.installedVersionName}` : `build ${update.installedVersionCode}`;
+  const latest = update.latestVersionName ? `v${update.latestVersionName}` : `build ${update.latestVersionCode}`;
+  msg.textContent = `A new version (${latest}) is available (currently installed: ${installed}). Would you like to download and install the update now?`;
+  overlay.classList.add('open');
+}
+
 if (isAndroidApp) {
   checkAndroidReleaseWhen(() => !root.inert && !clientState.activeTrade && !clientTradeSubmitting
-    && !root.querySelector('#tradeConfirmOverlay.open, #logoutConfirmOverlay.open'));
+    && !root.querySelector('#tradeConfirmOverlay.open, #logoutConfirmOverlay.open, #appUpdateConfirmOverlay.open'));
   window.addEventListener('qoption-android-resume', () => {
     if (!admin && access) void hydrateClientSidebarData();
   });
@@ -3010,7 +3049,7 @@ if (isAndroidApp) {
       if (!details.querySelector('form[data-busy]')) details.close();
       return;
     }
-    const overlay = root.querySelector('#notifOverlay.open, #msgOverlay.open, #tradeConfirmOverlay.open, #logoutConfirmOverlay.open, #alertOverlay.open, #resultOverlay.open');
+    const overlay = root.querySelector('#notifOverlay.open, #msgOverlay.open, #tradeConfirmOverlay.open, #logoutConfirmOverlay.open, #appUpdateConfirmOverlay.open, #alertOverlay.open, #resultOverlay.open');
     if (overlay) {
       event.preventDefault();
       overlay.classList.remove('open');

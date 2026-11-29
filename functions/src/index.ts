@@ -1263,12 +1263,18 @@ async function updateAndroidPushDevice(user: Actor, data: Data, registering: boo
   }
   const token = registering ? text(data.token, 512, 16) : '';
   if (registering && !/^[A-Za-z0-9:_-]+$/.test(token)) fail('invalid-argument', 'Invalid Android notification token.');
+  const rawVersion = Number(data.versionCode);
+  const versionCode = Number.isSafeInteger(rawVersion) && rawVersion > 0 ? rawVersion : 0;
   const device = db.collection('androidPushDevices').doc(digest(installation));
   await db.runTransaction(async tx => {
     const current = await tx.get(device);
     if (registering) {
-      if (current.get('uid') !== user.uid || current.get('token') !== token) {
-        tx.set(device, { uid: user.uid, token, updatedAt: Date.now() });
+      const storedVersion = Number(current.get('appVersionCode') || 0);
+      const nextVersion = versionCode > 0 ? versionCode : storedVersion;
+      if (current.get('uid') !== user.uid || current.get('token') !== token || (versionCode > 0 && storedVersion !== versionCode)) {
+        tx.set(device, nextVersion > 0
+          ? { uid: user.uid, token, appVersionCode: nextVersion, updatedAt: Date.now() }
+          : { uid: user.uid, token, updatedAt: Date.now() });
       }
     } else if (current.get('uid') === user.uid) {
       tx.delete(device);
@@ -1608,4 +1614,69 @@ export const workspace = onCall({ region, enforceAppCheck: local ? false : requi
 
 export const reconcileTrades = onSchedule({ schedule: '* * * * *', region, maxInstances: 1 }, async () => {
   await settleDue();
+});
+
+const APP_UPDATE_REMIND_MS = 2 * 24 * 60 * 60 * 1000;
+const RELEASE_MANIFEST_URL = 'https://qoption-6c226.web.app/qoption-release.json';
+
+export const remindOutdatedAndroidApps = onSchedule({ schedule: '0 */6 * * *', region, maxInstances: 1 }, async () => {
+  if (local) return;
+  let latestCode = 0;
+  let latestName = '';
+  try {
+    const response = await fetch(RELEASE_MANIFEST_URL, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+    if (!response.ok) return;
+    const manifest = await response.json() as { android?: { versionCode?: unknown; versionName?: unknown } };
+    latestCode = Number(manifest.android?.versionCode || 0);
+    latestName = String(manifest.android?.versionName || '').trim();
+  } catch {
+    return;
+  }
+  if (!Number.isSafeInteger(latestCode) || latestCode <= 0) return;
+
+  const snap = await db.collection('androidPushDevices').limit(400).get();
+  const maxVersionByUid = new Map<string, number>();
+  for (const doc of snap.docs) {
+    const uid = String(doc.get('uid') || '');
+    const version = Number(doc.get('appVersionCode') || 0);
+    if (!uid || !Number.isFinite(version) || version <= 0) continue;
+    const prev = maxVersionByUid.get(uid) ?? 0;
+    if (version > prev) maxVersionByUid.set(uid, version);
+  }
+
+  const outdatedUids = Array.from(maxVersionByUid.entries())
+    .filter(([, version]) => version < latestCode)
+    .map(([uid]) => uid);
+  if (!outdatedUids.length) return;
+
+  const now = Date.now();
+  const label = latestName ? `v${latestName}` : `build ${latestCode}`;
+  const remindedUids: string[] = [];
+
+  for (const uid of outdatedUids) {
+    try {
+      const sent = await db.runTransaction(async tx => {
+        const userDoc = await tx.get(profile(uid));
+        if (!userDoc.exists) return false;
+        const lastReminded = Number(userDoc.get('lastAppUpdateNotifAt') || 0);
+        if (lastReminded > 0 && now - lastReminded < APP_UPDATE_REMIND_MS) return false;
+        const notifRef = db.collection('notifications').doc(`update_${uid}_${now}`);
+        tx.create(notifRef, {
+          uid,
+          title: 'App Update Available',
+          message: `Qoption ${label} is available. Open Settings and tap Check for Update to download the latest version.`,
+          type: 'APP_UPDATE',
+          read: false,
+          createdAt: now,
+        });
+        tx.create(db.collection('androidPushJobs').doc(notifRef.id), { uid, createdAt: now });
+        tx.update(userDoc.ref, { lastAppUpdateNotifAt: now });
+        return true;
+      });
+      if (sent) remindedUids.push(uid);
+    } catch (error) {
+      logger.warn('Could not send app update reminder', { uid, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  if (remindedUids.length) await bumpSync({ auditAt: now }, remindedUids);
 });

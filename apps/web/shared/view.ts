@@ -58,7 +58,7 @@ export function showFormStatus(form: HTMLFormElement, text: string, error = fals
 }
 export function amountField(value = '10', name = 'amount', signed = false) {
   return '<label>Amount <span class="quiet">INR</span><input inputmode="decimal" type="number" step=".01" ' +
-    (signed ? 'min="-100000"' : 'min="1"') + ' max="100000" name="' + esc(name) + '" value="' + esc(value) + '" required></label>';
+    (signed ? 'min="-1000000"' : 'min="1"') + ' max="1000000" name="' + esc(name) + '" value="' + esc(value) + '" required></label>';
 }
 export function actionButton(action: string, id: unknown, caption: string) {
   return '<button type="button" class="button secondary compact" data-action="' + esc(action) + '" data-id="' + esc(id) + '">' + esc(caption) + '</button>';
