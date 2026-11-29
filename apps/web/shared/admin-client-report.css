@@ -92,10 +92,14 @@
   line-height: 1.5;
 }
 
-#details .report-identity { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; }
-#details .report-identity dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; }
-#details .report-identity dt, #details .report-metrics dt { color: #52647a; font-size: .78rem; font-weight: 650; }
-#details .report-identity dd, #details .report-metrics dd { margin-top: 2px; text-align: start; overflow-wrap: anywhere; }
+#details .report-identity { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; }
+#details .report-identity dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; margin: 0; align-content: start; }
+#details .report-id-row { display: block; line-height: 1.38; font-size: .88rem; overflow-wrap: anywhere; }
+#details .report-identity dt { display: inline; color: #17263b; font-weight: 700; margin-right: 4px; }
+#details .report-identity dd { display: inline; margin: 0; color: #2b3b4e; }
+#details .report-identity-account { text-align: right; }
+#details .report-metrics dt { color: #52647a; font-size: .78rem; font-weight: 650; }
+#details .report-metrics dd { margin-top: 2px; text-align: start; overflow-wrap: anywhere; }
 
 #details .report-toolbar {
   display: grid;

@@ -31,13 +31,13 @@ function presentReport(report: ClientReport) {
     range,
     generated: dateTime(report.generatedAt),
     client: [
-      { label: 'Client name', value: client.name },
+      { label: 'Client Name', value: client.name },
       { label: 'Client ID', value: client.number === null ? client.uid : String(client.number) },
       { label: 'Email', value: client.email || 'Unavailable' },
     ],
     account: [
-      { label: 'Account status', value: client.status },
-      { label: 'VIP level', value: client.vipLevel },
+      { label: 'Account Status', value: String(client.status || '').toUpperCase() },
+      { label: 'VIP Level', value: String(client.vipLevel || '').replace(/^VIP(\d)$/i, 'VIP $1') },
       { label: 'Reputation', value: String(client.reputation) },
     ],
     financial: [
@@ -56,6 +56,10 @@ function presentReport(report: ClientReport) {
 
 function fieldsHtml(fields: Field[]) {
   return fields.map(({ label, value, tone }) => `<div><dt>${esc(label)}</dt><dd${tone ? ` class="${tone}"` : ''}>${esc(value)}</dd></div>`).join('');
+}
+
+function identityFieldsHtml(fields: Field[]) {
+  return fields.map(({ label, value }) => `<div class="report-id-row"><dt>${esc(label)}:</dt><dd>${esc(value)}</dd></div>`).join('');
 }
 
 function reportSummaryHtml(display: ReturnType<typeof presentReport>) {
@@ -94,8 +98,10 @@ function metricTable(fields: Field[]): Content {
 
 function reportDocument(report: ClientReport, logo: string): TDocumentDefinitions {
   const display = presentReport(report);
-  const identity = (fields: Field[]) => fields.map(({ label, value }) => ({
-    stack: [{ text: label, style: 'label' }, { text: value }], margin: [0, 0, 0, 8] as [number, number, number, number],
+  const identity = (fields: Field[], alignment: 'left' | 'right' = 'left') => fields.map(({ label, value }) => ({
+    text: [{ text: `${label}: `, bold: true, color: colors.ink }, { text: value }],
+    alignment,
+    margin: [0, 0, 0, 5] as [number, number, number, number],
   }));
   return {
     info: { title: reportTitle, author: 'Qoption' },
@@ -132,7 +138,7 @@ function reportDocument(report: ClientReport, logo: string): TDocumentDefinition
       { text: reportTitle, style: 'heading' },
       { text: `${display.range} · Generated ${display.generated}`, style: 'detail', alignment: 'center', margin: [0, 0, 0, 16] },
       { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 524, y2: 0, lineColor: colors.green, lineWidth: 1.6 }], margin: [0, 0, 0, 16] },
-      { columns: [{ width: '*', stack: identity(display.client) }, { width: '34%', stack: identity(display.account) }], columnGap: 20 },
+      { columns: [{ width: '*', stack: identity(display.client, 'left') }, { width: '38%', stack: identity(display.account, 'right') }], columnGap: 20 },
       { text: 'Financial summary', style: 'section' },
       metricTable(display.financial),
       { text: display.balanceDetail, style: 'detail', margin: [0, 6, 0, 0] },
@@ -260,7 +266,7 @@ export function openAdminClientReport(dialog: HTMLDialogElement, load: (period: 
       checkSession();
       const display = presentReport(report);
       meta.textContent = `${display.range} · Generated ${display.generated}`;
-      identity.innerHTML = `<dl>${fieldsHtml(display.client)}</dl><dl>${fieldsHtml(display.account)}</dl>`;
+      identity.innerHTML = `<dl>${identityFieldsHtml(display.client)}</dl><dl class="report-identity-account">${identityFieldsHtml(display.account)}</dl>`;
       host.innerHTML = reportSummaryHtml(display);
       snapshot = report;
       loadedRange = range;
