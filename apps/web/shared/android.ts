@@ -155,12 +155,11 @@ export function getAndroidAppUpdateState(): AndroidAppUpdateState {
 
 export function startAndroidAppUpdate() {
   if (!bridge || !latestAndroidRelease?.apkUrl) return false;
-  if (androidUpdateStatus === 'downloading') return true;
-  androidUpdateStatus = 'downloading';
-  androidUpdateProgress = 0;
-  androidUpdateMessage = 'Starting download…';
+  androidUpdateStatus = 'installing';
+  androidUpdateProgress = 100;
+  androidUpdateMessage = 'Opening download in browser…';
   notifyAndroidUpdateState();
-  return send('downloadAppUpdate', { url: latestAndroidRelease.apkUrl });
+  return send('openAppUpdate', { url: latestAndroidRelease.apkUrl });
 }
 
 export async function checkAndroidAppUpdateNow(): Promise<AndroidAppUpdateState> {
