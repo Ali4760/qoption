@@ -10,8 +10,11 @@ $ghCmd = Get-Command gh -ErrorAction SilentlyContinue
 $gh = if ($ghCmd) { $ghCmd.Source } else { Join-Path $env:LOCALAPPDATA 'Programs\GitHub CLI\bin\gh.exe' }
 if (!(Test-Path $gh)) { throw 'GitHub CLI (gh) is not installed.' }
 
+$ErrorActionPreference = 'Continue'
 & $gh auth status 2>&1 | Out-Null
-if ($LASTEXITCODE -ne 0) {
+$authExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($authExit -ne 0) {
     throw 'GitHub CLI is not signed in. Run "gh auth login" once in PowerShell, then re-run this script.'
 }
 
@@ -25,8 +28,11 @@ $tag = "android-v$versionName"
 $title = "Qoption Android v$versionName (build $versionCode)"
 $notes = "Signed Android release build $versionCode (v$versionName)."
 
+$ErrorActionPreference = 'Continue'
 & $gh release view $tag --repo Ali4760/qoption 2>&1 | Out-Null
-if ($LASTEXITCODE -eq 0) {
+$releaseExists = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = 'Stop'
+if ($releaseExists) {
     & $gh release upload $tag $apk --repo Ali4760/qoption --clobber
     if ($LASTEXITCODE -ne 0) { throw "Failed to upload APK to existing release $tag." }
     & $gh release edit $tag --repo Ali4760/qoption --title $title --notes $notes --latest
