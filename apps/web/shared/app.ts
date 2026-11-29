@@ -12,7 +12,7 @@ import { legacyFundedCodePattern, shortFundedCodePattern } from '../../../functi
 import { walletFreeze } from '../../../functions/src/wallet-freeze';
 import { withdrawalReputationWarning } from '../../../functions/src/withdrawal-reputation';
 import { connect, emulator, rememberPreference, setRememberPreference } from './firebase';
-import { checkAndroidReleaseWhen, clearAndroidDraft, connectAndroidPush, isAndroidApp, openAndroidNotificationSettings } from './android';
+import { checkAndroidAppUpdateNow, checkAndroidReleaseWhen, clearAndroidDraft, connectAndroidPush, getAndroidAppUpdateState, isAndroidApp, openAndroidNotificationSettings, startAndroidAppUpdate } from './android';
 import { userLogin } from './login';
 import { tradeCoinIcon } from './coin-icons';
 import { finishStartup, showStartup } from './startup';
@@ -26,7 +26,7 @@ import {
   clientChartPresentation, clientIcons, clientWithdrawalRestriction, curSym, downloadCsv, durationChoices, filterTrades, filterTransactions,
   fmtMoney, fmtSignedMoney, formatDurationLabel, isNotifUnread, renderAssetDropdownAndGrid, renderBankFieldsHtml,
   renderAssetsBalance, renderDepositPaymentHtml, renderNotificationsOverlayList, renderOrderBookHtml, renderRealAccountBalance, renderReputationValue, renderTxnDetailHtml,
-  renderTradeAssetSelector,
+  renderAndroidUpdateWrapHtml, renderTradeAssetSelector,
   LEADERBOARD_ROTATION_MS, updateNotifBanners, validateBankDetails, type ClientState,
 } from './client-ui';
 
@@ -1901,6 +1901,16 @@ root.addEventListener('click', async event => {
         break;
       }
       case 'android-notification-settings': openAndroidNotificationSettings(); break;
+      case 'android-update-app': {
+        const update = getAndroidAppUpdateState();
+        if (update.available) {
+          startAndroidAppUpdate();
+        } else {
+          checkAndroidAppUpdateNow();
+          toast(update.checked ? 'Qoption is up to date.' : 'Checking for updates…');
+        }
+        break;
+      }
       case 'registration': registration = !registration; showAuth(); break;
       case 'password-visibility': {
         const password = root.querySelector<HTMLInputElement>('#login-password');
@@ -2988,6 +2998,10 @@ if (isAndroidApp) {
     && !root.querySelector('#tradeConfirmOverlay.open, #logoutConfirmOverlay.open'));
   window.addEventListener('qoption-android-resume', () => {
     if (!admin && access) void hydrateClientSidebarData();
+  });
+  window.addEventListener('qoption-android-update-state', () => {
+    const wrap = root.querySelector<HTMLElement>('#profileUpdateWrap');
+    if (wrap) wrap.outerHTML = renderAndroidUpdateWrapHtml();
   });
   window.addEventListener('qoption-android-back', event => {
     const details = panel();

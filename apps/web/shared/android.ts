@@ -84,6 +84,65 @@ type DraftField = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 const editedFields = new Set<DraftField>();
 let canReload = () => true;
 
+type AndroidReleaseMeta = { versionCode: number; versionName: string; apkUrl: string };
+type AndroidUpdateStatus = 'idle' | 'downloading' | 'permission' | 'installing' | 'error';
+
+export type AndroidAppUpdateState = {
+  available: boolean;
+  installedVersionCode: number;
+  installedVersionName: string;
+  latestVersionCode: number;
+  latestVersionName: string;
+  status: AndroidUpdateStatus;
+  progress: number;
+  message: string;
+  checked: boolean;
+};
+
+let installedAndroidInfo: { versionCode: number; versionName: string } | null = null;
+let latestAndroidRelease: AndroidReleaseMeta | null = null;
+let androidUpdateStatus: AndroidUpdateStatus = 'idle';
+let androidUpdateProgress = 0;
+let androidUpdateMessage = '';
+let androidReleaseChecked = false;
+let triggerReleaseCheck: (() => void) | null = null;
+
+function notifyAndroidUpdateState() {
+  window.dispatchEvent(new Event('qoption-android-update-state'));
+}
+
+export function getAndroidAppUpdateState(): AndroidAppUpdateState {
+  const installedCode = installedAndroidInfo?.versionCode ?? 0;
+  const latestCode = latestAndroidRelease?.versionCode ?? 0;
+  return {
+    available: Boolean(bridge && installedCode > 0 && latestCode > installedCode && latestAndroidRelease?.apkUrl),
+    installedVersionCode: installedCode,
+    installedVersionName: installedAndroidInfo?.versionName || '',
+    latestVersionCode: latestCode,
+    latestVersionName: latestAndroidRelease?.versionName || '',
+    status: androidUpdateStatus,
+    progress: androidUpdateProgress,
+    message: androidUpdateMessage,
+    checked: androidReleaseChecked,
+  };
+}
+
+export function startAndroidAppUpdate() {
+  if (!bridge || !latestAndroidRelease?.apkUrl) return false;
+  if (androidUpdateStatus === 'downloading') return true;
+  androidUpdateStatus = 'downloading';
+  androidUpdateProgress = 0;
+  androidUpdateMessage = 'Starting download…';
+  notifyAndroidUpdateState();
+  return send('downloadAppUpdate', { url: latestAndroidRelease.apkUrl });
+}
+
+export function checkAndroidAppUpdateNow() {
+  if (!bridge) return;
+  send('getAppInfo');
+  triggerReleaseCheck?.();
+}
+
 export function checkAndroidReleaseWhen(isSafe: () => boolean) {
   canReload = isSafe;
 }
@@ -127,10 +186,10 @@ export function watchAndroidRelease() {
     reloadTimer = window.setTimeout(reloadWhenSafe, 2000);
   }
 
-  async function check() {
+  async function check(force = false) {
     if (document.hidden || !navigator.onLine || checking) return;
     if (newRelease) { reloadWhenSafe(); return; }
-    if (Date.now() - lastChecked < 5000) return;
+    if (!force && Date.now() - lastChecked < 5000) return;
     checking = true;
     lastChecked = Date.now();
     const controller = new AbortController();
@@ -138,7 +197,14 @@ export function watchAndroidRelease() {
     try {
       const response = await fetch('/qoption-release.json', { cache: 'no-store', signal: controller.signal });
       if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return;
-      const latest = (await response.json() as { release?: string }).release;
+      const manifest = await response.json() as { release?: string; android?: Partial<AndroidReleaseMeta> };
+      const android = manifest.android;
+      if (android && typeof android.versionCode === 'number' && typeof android.versionName === 'string' && typeof android.apkUrl === 'string') {
+        latestAndroidRelease = { versionCode: android.versionCode, versionName: android.versionName, apkUrl: android.apkUrl };
+      }
+      androidReleaseChecked = true;
+      notifyAndroidUpdateState();
+      const latest = manifest.release;
       if (latest && latest !== release) {
         newRelease = latest;
         reloadWhenSafe();
@@ -146,6 +212,31 @@ export function watchAndroidRelease() {
     } catch { /* The next foreground check retries after a connection failure. */ }
     finally { window.clearTimeout(timeout); checking = false; }
   }
+
+  triggerReleaseCheck = () => { void check(true); };
+
+  bridge.addEventListener('message', ({ data }) => {
+    try {
+      const message = JSON.parse(data) as {
+        type?: string;
+        versionCode?: number;
+        versionName?: string;
+        status?: AndroidUpdateStatus;
+        progress?: number;
+        message?: string;
+      };
+      if (message.type === 'appInfo' && typeof message.versionCode === 'number') {
+        installedAndroidInfo = { versionCode: message.versionCode, versionName: String(message.versionName || '') };
+        notifyAndroidUpdateState();
+      } else if (message.type === 'appUpdate' && message.status) {
+        androidUpdateStatus = message.status;
+        androidUpdateProgress = Number(message.progress || 0);
+        androidUpdateMessage = String(message.message || '');
+        notifyAndroidUpdateState();
+      }
+    } catch { /* Ignore non-JSON or unrelated bridge frames. */ }
+  });
+  send('getAppInfo');
 
   document.addEventListener('input', event => {
     const field = event.target;
@@ -170,7 +261,7 @@ export function watchAndroidRelease() {
   document.addEventListener('visibilitychange', () => { void check(); });
   window.addEventListener('pageshow', () => { void check(); });
   window.addEventListener('online', () => { void check(); });
-  window.addEventListener('qoption-android-resume', () => { void check(); });
+  window.addEventListener('qoption-android-resume', () => { send('getAppInfo'); void check(); });
   window.setInterval(() => { void check(); }, 60000);
   const url = new URL(location.href);
   if (url.searchParams.get('qoptionRelease') === release) {

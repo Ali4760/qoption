@@ -1094,6 +1094,58 @@
   justify-content: center;
   gap: 8px;
 }
+#app-interface .profile-update-wrap {
+  margin-top: 10px;
+}
+#app-interface .profile-update-app {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 0;
+  padding: 8px 14px;
+  border-radius: 12px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#app-interface .profile-update-app.has-update {
+  border-color: rgba(31, 214, 164, 0.45);
+}
+#app-interface .profile-update-app:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+#app-interface .profile-update-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+#app-interface .update-release-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(31, 214, 164, 0.15);
+  border: 1px solid rgba(31, 214, 164, 0.45);
+  color: var(--iq-green);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.25;
+}
+#app-interface .profile-update-meta {
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--iq-muted);
+  text-align: center;
+}
+#app-interface .profile-update-meta.is-available {
+  color: var(--iq-green);
+}
+#app-interface .profile-update-meta.is-error {
+  color: var(--iq-red);
+}
 
 #app-interface .wd-head-row {
   display: flex;

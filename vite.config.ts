@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { defineConfig, type PreviewServer, type ViteDevServer } from 'vite';
@@ -7,6 +8,21 @@ import firebaseConfig from './firebase.json';
 const root = resolve(import.meta.dirname, 'apps/web');
 const htmlEntries = ['index.html', 'login.html', 'faq.html', 'register.html', 'advin.html', '404.html'];
 const release = randomUUID();
+const apkUrl = 'https://github.com/Ali4760/qoption/releases/latest/download/Qoption.apk';
+
+function readAndroidReleaseMeta() {
+  try {
+    const gradle = readFileSync(resolve(import.meta.dirname, 'apps/android/app/build.gradle'), 'utf8');
+    const codeMatch = gradle.match(/\bversionCode\s+(\d+)/);
+    const nameMatch = gradle.match(/\bversionName\s+['"]([^'"]+)['"]/);
+    if (codeMatch && nameMatch) {
+      return { versionCode: Number(codeMatch[1]), versionName: nameMatch[1], apkUrl };
+    }
+  } catch { /* Fall back cleanly if Gradle metadata is absent. */ }
+  return null;
+}
+
+const androidRelease = readAndroidReleaseMeta();
 const workspaceRewrites = firebaseConfig.hosting.rewrites.flatMap(({ regex, destination }) =>
   regex && (destination === '/login.html' || destination === '/advin.html')
     ? [{ pattern: new RegExp(regex), destination }]
@@ -55,7 +71,8 @@ export default defineConfig({
     apply: 'build',
     transformIndexHtml: () => [{ tag: 'meta', attrs: { name: 'qoption-release', content: release }, injectTo: 'head' }],
     generateBundle() {
-      this.emitFile({ type: 'asset', fileName: 'qoption-release.json', source: JSON.stringify({ release }) });
+      const manifest = androidRelease ? { release, android: androidRelease } : { release };
+      this.emitFile({ type: 'asset', fileName: 'qoption-release.json', source: JSON.stringify(manifest) });
     },
   }],
   build: {

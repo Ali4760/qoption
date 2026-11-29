@@ -1,5 +1,5 @@
 import logoUrl from '../assets/qoption-logo.png';
-import { exportAndroidCsv, isAndroidApp } from './android';
+import { exportAndroidCsv, getAndroidAppUpdateState, isAndroidApp } from './android';
 import type { ChartMode } from './canvas-chart';
 import { assets, binanceSymbol, demoPrice, findAsset, formatPair, isGateAsset, type Asset } from '../../../functions/src/market';
 import { walletFreeze } from '../../../functions/src/wallet-freeze';
@@ -1056,6 +1056,31 @@ export function renderReputationValue(score?: number) {
   return `<span>${Number(score ?? minimumWithdrawalReputation)}</span>`;
 }
 
+export function renderAndroidUpdateWrapHtml() {
+  if (!isAndroidApp) return '';
+  const upd = getAndroidAppUpdateState();
+  const downloading = upd.status === 'downloading';
+  const badge = upd.available
+    ? '<span class="update-release-badge">New version released</span>'
+    : '';
+  let meta = '';
+  if (upd.status === 'downloading' || upd.status === 'permission' || upd.status === 'installing' || upd.status === 'error') {
+    meta = `<div class="profile-update-meta${upd.status === 'error' ? ' is-error' : ''}">${esc(upd.message)}</div>`;
+  } else if (upd.available) {
+    meta = `<div class="profile-update-meta is-available">Installed v${esc(upd.installedVersionName || String(upd.installedVersionCode))} · v${esc(upd.latestVersionName || String(upd.latestVersionCode))} ready</div>`;
+  } else if (upd.checked && upd.installedVersionName) {
+    meta = `<div class="profile-update-meta">Current version v${esc(upd.installedVersionName)} · Up to date</div>`;
+  }
+  const label = downloading ? `DOWNLOADING ${upd.progress > 0 ? upd.progress + '%' : '…'}` : 'UPDATE APP';
+  return `<div id="profileUpdateWrap" class="profile-update-wrap">
+    <button type="button" class="replica-support-btn profile-update-app${upd.available ? ' has-update' : ''}" data-action="android-update-app" ${downloading ? 'disabled' : ''}>
+      <span class="profile-update-label">${clientIcons.download} ${label}</span>
+      ${badge}
+    </button>
+    ${meta}
+  </div>`;
+}
+
 export function buildProfileTabHtml(home: Home) {
   const p = home.profile;
   const shortUid = String(p.uid || '').slice(0, 7).toUpperCase();
@@ -1098,7 +1123,7 @@ export function buildProfileTabHtml(home: Home) {
         </div>
         <button type="submit" class="replica-primary-btn">UPDATE PROFILE</button>
         <button type="button" class="replica-logout-btn" data-action="signout">${clientIcons.logout} LOGOUT</button>
-        ${!isAndroidApp ? '<a class="replica-support-btn profile-download-app" href="https://github.com/Ali4760/qoption/releases/download/android-1.8.61.5487/Qoption.apk">DOWNLOAD APP</a>' : ''}
+        ${isAndroidApp ? renderAndroidUpdateWrapHtml() : '<a class="replica-support-btn profile-download-app" href="https://github.com/Ali4760/qoption/releases/latest/download/Qoption.apk">DOWNLOAD APP</a>'}
       </form>
     </div>
   </div>`;

@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -47,9 +48,14 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashSet;
@@ -61,7 +67,9 @@ public final class MainActivity extends ComponentActivity {
     private static final String HOME = ORIGIN + "/trade";
     private static final int REQUEST_NOTIFICATIONS = 100;
     private static final int SAVE_CSV = 101;
+    private static final int REQUEST_INSTALL_PERMISSION = 102;
     private static final int MAX_CSV_LENGTH = 512 * 1024;
+    private static final long MAX_APK_BYTES = 128L * 1024 * 1024;
     private static final long EXPORT_LIFETIME_MS = 24L * 60 * 60 * 1000;
     private static final long EXIT_WINDOW_MS = 2000L;
     private static final long EXIT_FADE_MS = 250L;
@@ -72,8 +80,11 @@ public final class MainActivity extends ComponentActivity {
     private TextView exitHint;
     private String failedUrl;
     private JavaScriptReplyProxy registrationReply;
+    private JavaScriptReplyProxy updateReply;
     private boolean tokenInFlight;
+    private volatile boolean updateInFlight;
     private File pendingExport;
+    private Uri pendingInstallUri;
     private long lastBackPressMs;
     private final Handler exitHandler = new Handler(Looper.getMainLooper());
     private final Runnable hideExitHint = this::fadeOutExitHint;
@@ -184,6 +195,8 @@ public final class MainActivity extends ComponentActivity {
         if (exitHint != null) exitHint.animate().cancel();
         unregisterReceiver(tokenListener);
         registrationReply = null;
+        updateReply = null;
+        pendingInstallUri = null;
         root.removeView(site);
         site.destroy();
         super.onDestroy();
@@ -271,6 +284,7 @@ public final class MainActivity extends ComponentActivity {
 
         @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
             registrationReply = null;
+            updateReply = null;
             connectionError.setVisibility(View.GONE);
         }
 
@@ -345,6 +359,12 @@ public final class MainActivity extends ComponentActivity {
                     break;
                 case "syncNotifications":
                     syncActiveNotifications(message.optJSONArray("ids"), message.optBoolean("complete", false));
+                    break;
+                case "getAppInfo":
+                    sendAppInfo(reply);
+                    break;
+                case "downloadAppUpdate":
+                    downloadAppUpdate(message.optString("url"), reply);
                     break;
                 case "csv":
                     export(message.optString("filename"), message.optString("csv"));
@@ -475,8 +495,163 @@ public final class MainActivity extends ComponentActivity {
         return file;
     }
 
+    @SuppressWarnings("deprecation")
+    private static long legacyVersionCode(PackageInfo info) {
+        return info.versionCode;
+    }
+
+    private void sendAppInfo(JavaScriptReplyProxy reply) {
+        if (reply == null) return;
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            long versionCode = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : legacyVersionCode(info);
+            JSONObject payload = new JSONObject();
+            payload.put("type", "appInfo");
+            payload.put("versionCode", versionCode);
+            payload.put("versionName", info.versionName == null ? "" : info.versionName);
+            reply.postMessage(payload.toString());
+        } catch (PackageManager.NameNotFoundException | JSONException ignored) {
+            // App info stays optional on bridge failure.
+        }
+    }
+
+    private void sendAppUpdateState(String status, int progress, String note) {
+        if (isDestroyed() || updateReply == null) return;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("type", "appUpdate");
+            payload.put("status", status);
+            payload.put("progress", progress);
+            if (note != null && !note.isEmpty()) payload.put("message", note);
+            updateReply.postMessage(payload.toString());
+        } catch (JSONException ignored) {
+            // Every field is primitive.
+        }
+    }
+
+    private void downloadAppUpdate(String rawUrl, JavaScriptReplyProxy reply) {
+        updateReply = reply;
+        if (rawUrl == null || !rawUrl.startsWith("https://github.com/Ali4760/qoption/releases/")) {
+            sendAppUpdateState("error", 0, "Invalid update link.");
+            return;
+        }
+        if (updateInFlight) return;
+        updateInFlight = true;
+        sendAppUpdateState("downloading", 0, "Starting download…");
+
+        new Thread(() -> {
+            HttpURLConnection connection = null;
+            File target = null;
+            try {
+                File dir = new File(getCacheDir(), "updates");
+                File[] existing = dir.listFiles();
+                if (existing != null) for (File old : existing) old.delete();
+                if (!dir.exists() && !dir.mkdirs()) throw new IOException("Could not prepare update folder.");
+                target = new File(dir, "Qoption-update.apk");
+
+                String currentUrl = rawUrl;
+                for (int hops = 0; hops < 6; hops++) {
+                    connection = (HttpURLConnection) new URL(currentUrl).openConnection();
+                    connection.setInstanceFollowRedirects(false);
+                    connection.setConnectTimeout(15000);
+                    connection.setReadTimeout(30000);
+                    int code = connection.getResponseCode();
+                    if (code >= 300 && code < 400) {
+                        String location = connection.getHeaderField("Location");
+                        connection.disconnect();
+                        connection = null;
+                        if (location == null || !location.startsWith("https://")) {
+                            throw new IOException("Blocked insecure redirect.");
+                        }
+                        currentUrl = location;
+                        continue;
+                    }
+                    break;
+                }
+                if (connection == null) throw new IOException("Too many redirects.");
+                int status = connection.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    throw new IOException("Update server returned HTTP " + status + ".");
+                }
+                long total = connection.getContentLengthLong();
+                if (total > MAX_APK_BYTES) throw new IOException("Update file is too large.");
+
+                try (InputStream input = new BufferedInputStream(connection.getInputStream());
+                     FileOutputStream output = new FileOutputStream(target)) {
+                    byte[] buffer = new byte[16384];
+                    long downloaded = 0L;
+                    int lastPercent = -1;
+                    int read;
+                    while ((read = input.read(buffer)) != -1) {
+                        downloaded += read;
+                        if (downloaded > MAX_APK_BYTES) throw new IOException("Update file exceeded size limit.");
+                        output.write(buffer, 0, read);
+                        int pct = total > 0 ? (int) Math.min(99L, (downloaded * 100L) / total) : 0;
+                        if (pct != lastPercent) {
+                            lastPercent = pct;
+                            String label = total > 0 ? "Downloading update (" + pct + "%)…" : "Downloading update…";
+                            runOnUiThread(() -> sendAppUpdateState("downloading", pct, label));
+                        }
+                    }
+                }
+
+                Uri apkUri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".exports", target);
+                runOnUiThread(() -> startInstallPrompt(apkUri));
+            } catch (Exception error) {
+                if (target != null) target.delete();
+                String detail = error.getMessage();
+                runOnUiThread(() -> sendAppUpdateState("error", 0,
+                    detail == null || detail.isEmpty() ? "Download failed. Try again." : detail));
+            } finally {
+                if (connection != null) connection.disconnect();
+                updateInFlight = false;
+            }
+        }, "qoption-apk-update").start();
+    }
+
+    private void startInstallPrompt(Uri apkUri) {
+        if (isDestroyed()) return;
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            pendingInstallUri = apkUri;
+            sendAppUpdateState("permission", 100, "Allow Qoption to install updates, then press Back.");
+            try {
+                startActivityForResult(
+                    new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())),
+                    REQUEST_INSTALL_PERMISSION
+                );
+            } catch (android.content.ActivityNotFoundException error) {
+                pendingInstallUri = null;
+                sendAppUpdateState("error", 0, "Could not open install permission settings.");
+            }
+            return;
+        }
+        launchApkInstaller(apkUri);
+    }
+
+    private void launchApkInstaller(Uri apkUri) {
+        try {
+            Intent install = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(apkUri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(install);
+            sendAppUpdateState("installing", 100, "Tap Update on the Android prompt to finish.");
+        } catch (android.content.ActivityNotFoundException error) {
+            sendAppUpdateState("error", 0, "No installer available on this device.");
+        }
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REQUEST_INSTALL_PERMISSION) {
+            Uri apkUri = pendingInstallUri;
+            pendingInstallUri = null;
+            if (apkUri != null && (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls())) {
+                launchApkInstaller(apkUri);
+            } else if (apkUri != null) {
+                sendAppUpdateState("error", 0, "Install permission was not granted.");
+            }
+            return;
+        }
         if (request != SAVE_CSV || pendingExport == null) return;
         File file = pendingExport;
         pendingExport = null;

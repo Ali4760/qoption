@@ -2,7 +2,7 @@ import { isAndroidApp } from './android';
 import { brand } from './screens';
 import { esc, formStatus } from './view';
 
-const androidDownloadUrl = 'https://github.com/Ali4760/qoption/releases/download/android-1.8.61.5487/Qoption.apk';
+const androidDownloadUrl = 'https://github.com/Ali4760/qoption/releases/latest/download/Qoption.apk';
 
 type LoginOptions = {
   registration: boolean;
