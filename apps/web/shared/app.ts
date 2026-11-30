@@ -1906,14 +1906,8 @@ root.addEventListener('click', async event => {
       }
       case 'android-notification-settings': openAndroidNotificationSettings(); break;
       case 'android-update-app': {
-        const update = await checkAndroidAppUpdateNow();
-        if (update.available) {
-          openAppUpdateConfirmModal(update);
-        } else {
-          toast(update.installedVersionName
-            ? `You are on the latest version (v${update.installedVersionName}).`
-            : 'Qoption is up to date.');
-        }
+        const update = getAndroidAppUpdateState();
+        if (update.available) openAppUpdateConfirmModal(update);
         break;
       }
       case 'client-close-app-update':

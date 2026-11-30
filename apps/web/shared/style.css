@@ -34,8 +34,8 @@
   --glow-blue: rgba(58, 160, 255, .12);
   --glow-mint: rgba(31, 214, 164, .08);
   --public-page-fill: linear-gradient(160deg, #08101a, var(--bg) 52%, #0a131d);
-  --public-page-glow: radial-gradient(ellipse at 81% 5%, var(--glow-blue), transparent 54%), radial-gradient(ellipse at 17% 10%, var(--glow-mint), transparent 48%);
-  --primary-fill: linear-gradient(135deg, #22e0ad, #14b889);
+  --public-page-glow: linear-gradient(transparent, transparent);
+  --primary-fill: #1bbf94;
   --panel-fill: linear-gradient(150deg, var(--raised), var(--surface));
   --green: #1fd6a4;
   --red: #ff95a4;

@@ -96,7 +96,7 @@
 .home-faq details { border-bottom: 1px solid var(--line); padding: 15px 5px; }
 .home-faq summary { cursor: pointer; font-weight: 650; padding-block: 3px; }
 .home-faq details p { font-size: .91rem; margin: 9px 0 0; }
-.home-download { background: linear-gradient(112deg, var(--glow-mint), var(--glow-blue)), var(--surface); border: 1px solid var(--line); border-radius: 14px; margin: 57px 0; padding: 25px clamp(17px, 4vw, 39px); scroll-margin-top: 82px; }
+.home-download { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; margin: 57px 0; padding: 25px clamp(17px, 4vw, 39px); scroll-margin-top: 82px; }
 @media (max-width: 820px) {
   .home-terminal { grid-template-columns: 1fr; }
   .home-watchlist { border-left: 0; border-top: 1px solid var(--line); }

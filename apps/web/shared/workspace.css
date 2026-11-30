@@ -14,7 +14,7 @@
   --chart-fill: rgba(52, 136, 242, .23);
   --workspace-gutter: clamp(16px, 2.8vw, 36px);
   grid-template-columns: 208px minmax(0, 1fr);
-  background: radial-gradient(ellipse at 84% 2%, #122941 0, transparent 38%), #080f19;
+  background: #080f19;
   font-family: "Workspace Outfit", "Segoe UI", system-ui, sans-serif;
 }
 
@@ -324,13 +324,13 @@
 
 .user-shell .ticket .up {
   border-color: #66e8c6;
-  background: linear-gradient(135deg, #64edc8, #21c7a2);
+  background: #1bbf94;
   color: #05221e;
 }
 
 .user-shell .ticket .down {
   border-color: #f894a6;
-  background: linear-gradient(135deg, #ffb1bd, #f2819c);
+  background: #e0566a;
   color: #36121c;
 }
 

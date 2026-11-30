@@ -1071,31 +1071,21 @@ export function renderReputationValue(score?: number) {
 export function renderAndroidUpdateWrapHtml() {
   if (!isAndroidApp) return '';
   const upd = getAndroidAppUpdateState();
-  const downloading = upd.status === 'downloading';
-  const busy = downloading || upd.checking;
-  const badge = upd.available
-    ? '<span class="update-release-badge">New version released</span>'
-    : '';
-  let meta = '';
-  if (upd.status === 'downloading' || upd.status === 'permission' || upd.status === 'installing' || upd.status === 'error') {
-    meta = `<div class="profile-update-meta${upd.status === 'error' ? ' is-error' : ''}">${esc(upd.message)}</div>`;
-  } else if (upd.available) {
-    meta = `<div class="profile-update-meta is-available">Installed v${esc(upd.installedVersionName || String(upd.installedVersionCode))} · v${esc(upd.latestVersionName || String(upd.latestVersionCode))} ready</div>`;
-  } else if (upd.checked && upd.installedVersionName) {
-    meta = `<div class="profile-update-meta">Current version v${esc(upd.installedVersionName)} · Up to date</div>`;
-  }
-  const label = downloading
-    ? `DOWNLOADING ${upd.progress > 0 ? upd.progress + '%' : '…'}`
-    : upd.checking ? 'CHECKING…' : 'CHECK FOR UPDATE';
+  const inProgress = ['installing', 'error', 'downloading', 'permission'].includes(upd.status);
+  // The update button stays hidden until a newer release is detected.
+  if (!upd.available && !inProgress) return '<div id="profileUpdateWrap" class="profile-update-wrap"></div>';
+  const latest = upd.latestVersionName || String(upd.latestVersionCode);
+  const meta = inProgress && upd.message
+    ? `<div class="profile-update-meta${upd.status === 'error' ? ' is-error' : ''}">${esc(upd.message)}</div>`
+    : `<div class="profile-update-meta">Version v${esc(latest)} is available</div>`;
   return `<div id="profileUpdateWrap" class="profile-update-wrap">
-    <button type="button" class="replica-support-btn profile-update-app${upd.available ? ' has-update' : ''}" data-action="android-update-app" ${busy ? 'disabled' : ''}>
-      <span class="profile-update-label">${clientIcons.download} ${label}</span>
-      ${badge}
+    <button type="button" class="replica-support-btn profile-update-app has-update" data-action="android-update-app">
+      <span class="profile-update-label">${clientIcons.download} UPDATE APP</span>
+      <span class="update-release-badge">New version released</span>
     </button>
     ${meta}
   </div>`;
 }
-
 export function buildProfileTabHtml(home: Home) {
   const p = home.profile;
   const shortUid = String(p.uid || '').slice(0, 7).toUpperCase();

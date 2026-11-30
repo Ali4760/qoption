@@ -11,7 +11,7 @@
   --admin-red: #ff8fa3;
   --admin-blue: #5ba4f5;
   grid-template-columns: 240px minmax(0, 1fr);
-  background: radial-gradient(ellipse at 75% 0, #0f2238 0, transparent 42%), #060b12;
+  background: #060b12;
   font-family: "Workspace Outfit", "Segoe UI", system-ui, sans-serif;
 }
 
@@ -83,7 +83,7 @@
 .admin-shell .navigation a[aria-current="page"] {
   border-color: rgba(31, 214, 164, .18);
   border-left: 3px solid var(--admin-green);
-  background: linear-gradient(90deg, rgba(31, 214, 164, .12), rgba(31, 214, 164, .04));
+  background: rgba(31, 214, 164, .08);
   color: var(--admin-green);
 }
 
@@ -720,9 +720,7 @@
   font-family: "Workspace Outfit", "Segoe UI", system-ui, sans-serif;
   max-width: 1100px;
   padding-block: 52px;
-  background:
-    radial-gradient(ellipse at 18% 25%, rgba(21, 57, 67, .40), transparent 55%),
-    radial-gradient(ellipse at 82% 70%, rgba(22, 54, 83, .40), transparent 52%);
+  background: #0a131d;
 }
 
 #app[data-audience="admin"] > .auth-wrap :is(h1, h2) {

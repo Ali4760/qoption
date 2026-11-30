@@ -1,6 +1,6 @@
 .faq-intro {
   padding: clamp(44px, 6vw, 83px) 0 31px;
-  background: radial-gradient(ellipse at 70% 3%, var(--glow-blue), transparent 56%);
+  background: none;
   border-bottom: 1px solid var(--line);
 }
 .faq-intro h1 {
