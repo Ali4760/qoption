@@ -487,7 +487,7 @@ export function buildClientShellHtml(home: Home, state: ClientState) {
         <label class="control-label" for="tradeAmount">Amount (${esc(curSym(home))})</label>
         <div class="iq-input">
           <button type="button" class="step-btn" data-action="client-adj-amount" data-delta="-1000" aria-label="Decrease amount">${clientIcons.dash}</button>
-          <input type="number" id="tradeAmount" min="1" step="1" value="1000">
+          <input type="number" id="tradeAmount" min="1" step="1" value="" placeholder="Enter amount">
           <button type="button" class="step-btn" data-action="client-adj-amount" data-delta="1000" aria-label="Increase amount">${clientIcons.plus}</button>
         </div>
       </div>

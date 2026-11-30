@@ -1589,7 +1589,7 @@ async function render() {
 }
 function openClientTradeConfirm(dir: 'up' | 'down') {
   if (!home || clientState.activeTrade) return;
-  const rawAmt = Number(root.querySelector<HTMLInputElement>('#tradeAmount')?.value || 1000) || 1000;
+  const rawAmt = Number(root.querySelector<HTMLInputElement>('#tradeAmount')?.value || 0) || 0;
   clientState.pendingTrade = { dir, amount: Math.max(0, rawAmt), dur: clientState.selDur, profit: clientState.selProfit };
   const overlay = root.querySelector<HTMLElement>('#tradeConfirmOverlay');
   const body = root.querySelector<HTMLElement>('#tradeConfirmBody');
@@ -2202,7 +2202,7 @@ root.addEventListener('click', async event => {
         clientState.selDur = pt.dur;
         clientState.selProfit = pt.profit;
         const amtInput = root.querySelector<HTMLInputElement>('#tradeAmount');
-        if (amtInput) amtInput.value = String(pt.amount);
+        if (amtInput) amtInput.value = pt.amount > 0 ? String(pt.amount) : '';
         await executeClientTrade(pt.dir, pt.amount, pt.dur, pt.profit);
         break;
       }
