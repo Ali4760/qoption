@@ -248,7 +248,18 @@ async function main() {
     assert.equal(settledTrade.status, 'settled');
     assert.equal((await db.collection('ledger').where('uid', '==', uid).get()).size, 3);
 
-    const withdrawal = await call(trader, 'funding.request', { kind: 'withdrawal', amount: 1500, requestId: randomUUID() });
+    const testBankDetails = {
+      country: 'India',
+      bank_name: 'Test Bank',
+      account_holder: 'Test Trader',
+      account_number: '123456789012',
+      ifsc_swift: 'HDFC0001234',
+    };
+    await call(trader, 'funding.request', { kind: 'withdrawal', amount: 1500, requestId: randomUUID() }, 400);
+    await call(trader, 'funding.request', { kind: 'withdrawal', amount: 1500, withdrawalPin: '1234', bankDetails: testBankDetails, requestId: randomUUID() }, 400);
+    await call(trader, 'profile.update', { withdrawalPin: '1234', requestId: randomUUID() });
+    await call(trader, 'funding.request', { kind: 'withdrawal', amount: 1500, withdrawalPin: '9999', bankDetails: testBankDetails, requestId: randomUUID() }, 403);
+    const withdrawal = await call(trader, 'funding.request', { kind: 'withdrawal', amount: 1500, withdrawalPin: '1234', bankDetails: testBankDetails, requestId: randomUUID() });
     assert.equal((await call(trader, 'home')).wallet.held, 1500);
     await call(trader, 'funding.cancel', { id: withdrawal.id, requestId: randomUUID() }, 404);
     await call(staff, 'admin.funding.decide', { id: withdrawal.id, status: 'rejected', reason: 'Admin rejected test withdrawal', requestId: randomUUID() });
@@ -405,7 +416,9 @@ async function main() {
 
     const beforeFreeze = (await call(trader, 'home')).wallet;
     const setFreeze = options => call(staff, 'admin.client.update', { uid, ...options, requestId: randomUUID() });
-    const withdraw = (amount, expected = 200) => call(trader, 'funding.request', { kind: 'withdrawal', amount, requestId: randomUUID() }, expected);
+    const withdraw = (amount, expected = 200) => call(trader, 'funding.request', {
+      kind: 'withdrawal', amount, withdrawalPin: '1234', bankDetails: testBankDetails, requestId: randomUUID(),
+    }, expected);
     const place = (amount, expected = 200) => call(trader, 'trade.place', { ...tradeInput, amount, requestId: randomUUID() }, expected);
     await setFreeze({ frozen: true });
     assert.equal((await call(trader, 'home')).profile.frozen, true);
@@ -450,29 +463,51 @@ async function main() {
       assert.deepEqual(matches.map(row => row.symbol), [symbol]);
     }
 
-    await call(staff, 'admin.client.adjust', { uid: adminCreated.uid, amount: 4000, reason: 'Fund pair identity tests', requestId: randomUUID() });
-    for (const [symbol, label] of [['BTCUSDT', 'BTC/USD'], ['BTC/USDT', 'BTC/USDT'], ['BTSUSDT', 'BTS/USD'], ['BTS/USDT', 'BTS/USDT']]) {
-      const trade = await call(adminCreatedClient, 'trade.place', { ...tradeInput, symbol, requestId: randomUUID() });
-      assert.equal(trade.symbol, symbol);
-      const ref = db.collection('trades').doc(trade.id);
-      assert.equal((await ref.get()).get('symbol'), symbol);
-      await ref.update({ dueAt: Date.now() - 1000 });
-      assert.equal((await call(adminCreatedClient, 'home')).wallet.held, 0);
-      const notification = await db.collection('notifications').doc('trade_' + trade.id).get();
-      assert.ok(notification.get('message').includes('on ' + label + '.'));
-      const matches = (await call(staff, 'admin.trades', { search: label })).rows.filter(row => row.uid === adminCreated.uid);
-      assert.deepEqual(matches.map(row => row.symbol), [symbol]);
-    }
+    await call(staff, 'admin.client.adjust', { uid: adminCreated.uid, amount: 2000, reason: 'Fund security tests', requestId: randomUUID() });
+    const spoofedTrade = await call(adminCreatedClient, 'trade.place', { ...tradeInput, price: 0.0001, requestId: randomUUID() });
+    assert.notEqual(spoofedTrade.entry, 0.0001);
+    await call(trader, 'funding.request', { kind: 'deposit', amount: 2500, method: 'UPI / BANK', referenceNumber: '123456789012', requestId: randomUUID() }, 409);
 
-    console.log('Firebase integration passed: invitation bonuses, zero opening balances, account separation, rules, client activity, trades, funding references, deposit settings, support chat, notifications, wallet freezes, and pagination.');
+    await call(staff, 'admin.client.update', { uid: adminCreated.uid, withdrawalPin: '5678', password: 'NewPass!2026', requestId: randomUUID() });
+    await call(staff, 'admin.client.update', { uid: staff.localId, name: 'Blocked', requestId: randomUUID() }, 403);
+    const adminClientDetail = await call(staff, 'admin.client', { uid: adminCreated.uid });
+    assert.equal(adminClientDetail.profile.withdrawalPinHash, undefined);
+    assert.equal(adminClientDetail.profile.hasWithdrawalPin, true);
+    const adminClientsRow = (await call(staff, 'admin.clients', { search: adminCreated.uid })).rows.find(row => row.id === adminCreated.uid);
+    assert.equal(adminClientsRow?.withdrawalPinHash, undefined);
+    assert.equal(adminClientsRow?.hasWithdrawalPin, true);
+    const overviewAfter = await call(staff, 'admin.dashboard');
+    assert.ok(Number.isSafeInteger(overviewAfter.totalClientAssets) && overviewAfter.totalClientAssets >= 0);
+
+    const updatedAuthClient = await identityCall('signUp', 'pin-lock-' + randomUUID() + '@example.test');
+    testClientUids.push(updatedAuthClient.localId);
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await call(updatedAuthClient, 'access', { inviteCode: 'BADCODE' + attempt }, 400);
+    }
+    await call(updatedAuthClient, 'access', { inviteCode: 'BADCODE10' }, 429);
+
+    for (let wrong = 0; wrong < 5; wrong++) {
+      await call(adminCreatedClient, 'funding.request', {
+        kind: 'withdrawal', amount: 100, withdrawalPin: '0000', bankDetails: testBankDetails, requestId: randomUUID(),
+      }, 403);
+    }
+    await call(adminCreatedClient, 'funding.request', {
+      kind: 'withdrawal', amount: 100, withdrawalPin: '5678', bankDetails: testBankDetails, requestId: randomUUID(),
+    }, 429);
+    await call(staff, 'admin.client.update', { uid: adminCreated.uid, withdrawalPin: '5678', requestId: randomUUID() });
+    await call(adminCreatedClient, 'funding.request', {
+      kind: 'withdrawal', amount: 100, withdrawalPin: '5678', bankDetails: testBankDetails, requestId: randomUUID(),
+    });
+
+    console.log('Firebase integration passed: invitation bonuses, zero opening balances, account separation, rules, client activity, trades, funding references, deposit settings, support chat, notifications, wallet freezes, pagination, and security controls.');
   } finally {
     const cleanup = db.batch();
-    for (const name of ['trades', 'funding', 'ledger', 'messages', 'notifications', 'androidPushDevices', 'androidPushJobs', 'audit', 'operationReceipts']) {
+    for (const name of ['trades', 'funding', 'ledger', 'messages', 'notifications', 'androidPushDevices', 'androidPushJobs', 'audit', 'operationReceipts', 'depositReferences']) {
       const snapshot = await db.collection(name).where('uid', 'in', testClientUids).get();
       for (const doc of snapshot.docs) cleanup.delete(doc.ref);
     }
     for (const clientUid of testClientUids) {
-      for (const name of ['profiles', 'wallets', 'writeLimits', 'userSync', 'depositSettings']) cleanup.delete(db.collection(name).doc(clientUid));
+      for (const name of ['profiles', 'wallets', 'writeLimits', 'userSync', 'depositSettings', 'pinLimits', 'inviteLimits']) cleanup.delete(db.collection(name).doc(clientUid));
     }
     cleanup.delete(db.collection('staff').doc(staff.localId).collection('supportReads').doc(uid));
     if (otherStaff) cleanup.delete(db.collection('staff').doc(otherStaff.localId));

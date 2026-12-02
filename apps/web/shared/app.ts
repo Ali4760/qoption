@@ -1249,12 +1249,10 @@ async function fetchAdminPayload(targetRoute: string, current: List): Promise<Ad
   if (targetRoute === 'overview') {
     const requestedRevision = invitationRevision;
     const fundedInvitationUpdates = prevAdminSync.fundedInvitationUpdates;
-    const [values, computedAssets] = await Promise.all([
-      api.call<OverviewData>('admin.dashboard'),
-      fetchTotalClientAssets().catch(() => undefined),
-    ]);
-    if (values.totalClientAssets === undefined && computedAssets !== undefined) {
-      values.totalClientAssets = computedAssets;
+    const values = await api.call<OverviewData>('admin.dashboard');
+    if (values.totalClientAssets === undefined) {
+      const computedAssets = await fetchTotalClientAssets().catch(() => undefined);
+      if (computedAssets !== undefined) values.totalClientAssets = computedAssets;
     }
     setAdminBadges(values.deposits, values.withdrawals);
     return { payload: values, rows: [], next: null, invitationRevision: requestedRevision, fundedInvitationUpdates };

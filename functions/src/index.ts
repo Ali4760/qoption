@@ -1,7 +1,7 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { FieldPath, FieldValue, getFirestore, type DocumentData, type DocumentReference, type DocumentSnapshot, type Query, type Transaction } from 'firebase-admin/firestore';
+import { AggregateField, FieldPath, FieldValue, getFirestore, type DocumentData, type DocumentReference, type DocumentSnapshot, type Query, type Transaction } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { defineBoolean, defineString } from 'firebase-functions/params';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
@@ -9,7 +9,7 @@ import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/
 import { logger } from 'firebase-functions/v2';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import type { ClientReport, ClientReportPeriod } from './client-report';
-import { binanceSymbol, demoPrice, durations, findAsset, formatPair, isGateAsset, profitForDuration, profitPercent } from './market';
+import { binanceSymbol, demoPrice, durations, findAsset, formatPair, isGateAsset, profitForDuration, profitPercent, type DemoAsset } from './market';
 import { gateFeedVersion, gateTradePrice } from './gate-market';
 import { invitationCodeAlphabet, invitationCodeLength, legacyFundedCodePrefix, shortFundedCodePattern, shortFundedCodePrefix } from './invitation-codes';
 import { walletFreeze } from './wallet-freeze';
@@ -57,6 +57,58 @@ function cents(value: unknown, signed = false): number {
 }
 function digest(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+function hashWithdrawalPin(pin: string): string {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(pin, salt, 32).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+function verifyWithdrawalPin(pin: string, storedHash: string): { valid: boolean; needsUpgrade: boolean } {
+  if (!pin || !storedHash) return { valid: false, needsUpgrade: false };
+  if (storedHash.startsWith('scrypt$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3 || !parts[1] || !parts[2]) return { valid: false, needsUpgrade: false };
+    try {
+      const actual = scryptSync(pin, parts[1], 32);
+      const expected = Buffer.from(parts[2], 'hex');
+      const valid = actual.length === expected.length && timingSafeEqual(actual, expected);
+      return { valid, needsUpgrade: false };
+    } catch {
+      return { valid: false, needsUpgrade: false };
+    }
+  }
+  const actual = Buffer.from(digest(pin), 'utf8');
+  const expected = Buffer.from(storedHash, 'utf8');
+  const valid = actual.length === expected.length && timingSafeEqual(actual, expected);
+  return { valid, needsUpgrade: valid };
+}
+function sanitizeProfileForStaff(raw: DocumentData | undefined): Data | undefined {
+  if (!raw) return undefined;
+  const { withdrawalPinHash, ...safe } = raw as Record<string, unknown>;
+  return { ...safe, hasWithdrawalPin: Boolean(withdrawalPinHash) };
+}
+const memoryRateCounts = new Map<string, { minute: number; count: number }>();
+function enforceMemoryRate(key: string, maxPerMinute: number) {
+  const minute = Math.floor(Date.now() / 60000);
+  if (memoryRateCounts.size > 5000) {
+    for (const [entryKey, entry] of memoryRateCounts) {
+      if (entry.minute < minute) memoryRateCounts.delete(entryKey);
+    }
+  }
+  const prev = memoryRateCounts.get(key);
+  const count = prev && prev.minute === minute ? prev.count : 0;
+  if (count >= maxPerMinute) {
+    fail('resource-exhausted', 'Too many requests. Please wait a moment and try again.');
+  }
+  memoryRateCounts.set(key, { minute, count: count + 1 });
+}
+async function getAllDocs(refs: DocumentReference[]): Promise<DocumentSnapshot[]> {
+  if (!refs.length) return [];
+  const out: DocumentSnapshot[] = [];
+  for (let i = 0; i < refs.length; i += 100) {
+    out.push(...await db.getAll(...refs.slice(i, i + 100)));
+  }
+  return out;
 }
 function generateInviteCode(length = invitationCodeLength) {
   const bytes = randomBytes(length);
@@ -182,56 +234,94 @@ async function upsertProfile(uid: string, email: string, nameParam?: string, inv
   const normalizedInvite = inviteCodeParam?.trim().toUpperCase();
   const fundedInvite = normalizedInvite && (normalizedInvite.startsWith(legacyFundedCodePrefix) || shortFundedCodePattern.test(normalizedInvite))
     ? normalizedInvite : undefined;
-  const created = await db.runTransaction(async tx => {
-    const [user, balance] = await Promise.all([tx.get(profile(uid)), tx.get(wallet(uid))]);
-    let invitation: { issuer: DocumentSnapshot; replacement: DocumentReference } | undefined;
-    const now = Date.now();
-    if (!user.exists) {
-      if (!normalizedInvite) requireInvitation();
-      if (normalizedInvite.length > 40) fail('invalid-argument', 'Check the invitation code length.');
-      if (fundedInvite) {
-        if (balance.exists) fail('invalid-argument', 'Enter a standard invitation code to finish setting up your existing wallet.');
-        const matches = await tx.get(db.collection('staff').where('fundedInvitationCode', '==', fundedInvite).limit(2));
-        const issuer = matches.docs[0];
-        const staff = issuer?.data();
-        if (matches.size !== 1 || staff?.active !== true || !Array.isArray(staff.roles) || !staff.roles.includes('admin')) {
-          fail('invalid-argument', 'This 2000 invitation code is invalid or has been replaced.');
+
+  const inviteLimitRef = db.collection('inviteLimits').doc(uid);
+  let checkInviteLimit = false;
+  if (normalizedInvite) {
+    const [existingProfile, limitSnap] = await db.getAll(profile(uid), inviteLimitRef);
+    if (!existingProfile.exists) {
+      checkInviteLimit = true;
+      if (Number(limitSnap.get('lockedUntil') || 0) > Date.now()) {
+        fail('resource-exhausted', 'Too many invalid invitation attempts. Try again in 15 minutes.');
+      }
+    }
+  }
+
+  let created = false;
+  try {
+    created = await db.runTransaction(async tx => {
+      const [user, balance] = await Promise.all([tx.get(profile(uid)), tx.get(wallet(uid))]);
+      let invitation: { issuer: DocumentSnapshot; replacement: DocumentReference } | undefined;
+      const now = Date.now();
+      if (!user.exists) {
+        if (!normalizedInvite) requireInvitation();
+        if (normalizedInvite.length > 40) fail('invalid-argument', 'Check the invitation code length.');
+        if (fundedInvite) {
+          if (balance.exists) fail('invalid-argument', 'Enter a standard invitation code to finish setting up your existing wallet.');
+          const matches = await tx.get(db.collection('staff').where('fundedInvitationCode', '==', fundedInvite).limit(2));
+          const issuer = matches.docs[0];
+          const staff = issuer?.data();
+          if (matches.size !== 1 || staff?.active !== true || !Array.isArray(staff.roles) || !staff.roles.includes('admin')) {
+            fail('invalid-argument', 'This 2000 invitation code is invalid or has been replaced.');
+          }
+          invitation = { issuer, replacement: await unusedFundedInviteCode(tx, fundedInvite) };
+        } else {
+          await checkStandardInvite(tx, normalizedInvite);
         }
-        invitation = { issuer, replacement: await unusedFundedInviteCode(tx, fundedInvite) };
+        const name = trimmedName || email.split('@')[0]?.slice(0, 40) || 'Trader';
+        const clientNumber = await reserveClientNumbers(tx, 1);
+        tx.create(profile(uid), {
+          uid,
+          clientNumber,
+          email,
+          name,
+          nameSearch: name.toLowerCase(),
+          invitation_code: invitation ? '2000 Invitation Code' : normalizedInvite,
+          createdAt: now,
+          tradeEnabled: true,
+          withdrawalEnabled: true,
+          assignedTo: invitation?.issuer.id ?? ''
+        });
       } else {
-        await checkStandardInvite(tx, normalizedInvite);
+        const updates: Record<string, unknown> = {};
+        if (!isClientNumber(user.get('clientNumber'))) updates.clientNumber = await reserveClientNumbers(tx, 1);
+        if (trimmedName) {
+          updates.name = trimmedName;
+          updates.nameSearch = trimmedName.toLowerCase();
+        }
+        if (Object.keys(updates).length) tx.update(profile(uid), updates);
       }
-      const name = trimmedName || email.split('@')[0]?.slice(0, 40) || 'Trader';
-      const clientNumber = await reserveClientNumbers(tx, 1);
-      tx.create(profile(uid), {
-        uid,
-        clientNumber,
-        email,
-        name,
-        nameSearch: name.toLowerCase(),
-        invitation_code: invitation ? '2000 Invitation Code' : normalizedInvite,
-        createdAt: now,
-        tradeEnabled: true,
-        withdrawalEnabled: true,
-        assignedTo: invitation?.issuer.id ?? ''
+      if (!balance.exists) {
+        tx.create(wallet(uid), { available: invitation ? invitationBonus : 0, held: 0 });
+        if (invitation) ledger(tx, uid, 'invitation_bonus_' + uid, 'Invitation bonus', invitationBonus, 0, now, '2000 Invitation Code signup credit');
+      }
+      if (invitation) replaceFundedInviteCode(tx, invitation.issuer, invitation.replacement);
+      return !user.exists;
+    });
+  } catch (err) {
+    if (checkInviteLimit && err instanceof HttpsError && err.code === 'invalid-argument') {
+      await db.runTransaction(async tx => {
+        const snap = await tx.get(inviteLimitRef);
+        const now = Date.now();
+        const windowMs = 15 * 60 * 1000;
+        const updatedAt = Number(snap.get('updatedAt') || 0);
+        const prevAttempts = now - updatedAt > windowMs ? 0 : Number(snap.get('attempts') || 0);
+        const attempts = prevAttempts + 1;
+        const locked = attempts >= 10;
+        tx.set(inviteLimitRef, {
+          attempts: locked ? 0 : attempts,
+          lockedUntil: locked ? now + windowMs : 0,
+          updatedAt: now,
+          expireAt: new Date(now + 24 * 60 * 60 * 1000),
+        });
       });
-    } else {
-      const updates: Record<string, unknown> = {};
-      if (!isClientNumber(user.get('clientNumber'))) updates.clientNumber = await reserveClientNumbers(tx, 1);
-      if (trimmedName) {
-        updates.name = trimmedName;
-        updates.nameSearch = trimmedName.toLowerCase();
-      }
-      if (Object.keys(updates).length) tx.update(profile(uid), updates);
     }
-    if (!balance.exists) {
-      tx.create(wallet(uid), { available: invitation ? invitationBonus : 0, held: 0 });
-      if (invitation) ledger(tx, uid, 'invitation_bonus_' + uid, 'Invitation bonus', invitationBonus, 0, now, '2000 Invitation Code signup credit');
-    }
-    if (invitation) replaceFundedInviteCode(tx, invitation.issuer, invitation.replacement);
-    return !user.exists;
-  });
-  if (created) await bumpSync({ clientsAt: Date.now() }, [uid]);
+    throw err;
+  }
+  if (created) {
+    if (checkInviteLimit) await inviteLimitRef.delete().catch(() => {});
+    await bumpSync({ clientsAt: Date.now() }, [uid]);
+  }
 }
 
 async function actor(request: CallableRequest, staffRequired: boolean): Promise<Actor> {
@@ -299,27 +389,42 @@ async function mutate(user: Actor, data: Data, operation: string, parameters: un
     const count = active.get('minute') === minute ? Number(active.get('count')) : 0;
     if (count >= 24) fail('resource-exhausted', 'Too many changes. Try again in a minute.');
     const result = await apply(tx);
-    tx.set(rate, { minute, count: count + 1 });
-    tx.create(ref, { uid: user.uid, fingerprint, result, createdAt: now });
+    tx.set(rate, { minute, count: count + 1, expireAt: new Date(now + 24 * 60 * 60 * 1000) });
+    tx.create(ref, { uid: user.uid, fingerprint, result, createdAt: now, expireAt: new Date(now + 7 * 24 * 60 * 60 * 1000) });
     return result;
   });
 }
 
+async function assertWriteQuotaAvailable(uid: string) {
+  const minute = Math.floor(Date.now() / 60000);
+  const active = await db.collection('writeLimits').doc(uid).get();
+  const count = active.get('minute') === minute ? Number(active.get('count')) : 0;
+  if (count >= 24) fail('resource-exhausted', 'Too many changes. Try again in a minute.');
+}
+
 async function liveAssetPrice(symbol: string): Promise<number | null> {
   if (local) return null;
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    const resp = await fetch('https://data-api.binance.vision/api/v3/ticker/price?symbol=' + encodeURIComponent(symbol), { signal: controller.signal });
-    clearTimeout(timer);
-    if (!resp.ok) return null;
-    const json = (await resp.json()) as { price?: string };
-    const price = Number(json?.price);
-    return Number.isFinite(price) && price > 0 ? price : null;
-  } catch {
-    return null;
+  const endpoints = [
+    'https://data-api.binance.vision/api/v3/ticker/price?symbol=',
+    'https://api1.binance.com/api/v3/ticker/price?symbol=',
+    'https://api3.binance.com/api/v3/ticker/price?symbol=',
+  ];
+  for (const base of endpoints) {
+    try {
+      const resp = await fetch(base + encodeURIComponent(symbol), { signal: AbortSignal.timeout(3000) });
+      if (!resp.ok) continue;
+      const json = (await resp.json()) as { price?: string };
+      const price = Number(json?.price);
+      if (Number.isFinite(price) && price > 0) return price;
+    } catch {
+      // Try next public Binance market mirror.
+    }
   }
+  return null;
 }
+
+const inflightSettle = new Map<string, Promise<void>>();
+const lastSettleSweepAt = new Map<string, number>();
 
 async function placeTrade(user: Actor, data: Data) {
   const asset = findAsset(data.symbol);
@@ -332,12 +437,18 @@ async function placeTrade(user: Actor, data: Data) {
   let now = Date.now();
   const pct = profitForDuration(duration);
   const usesGate = isGateAsset(asset);
-  const clientPrice = binanceSymbol(asset) && typeof data.price === 'number' && Number.isFinite(data.price) && data.price > 0 ? data.price : 0;
-  const feedVersion = usesGate ? gateFeedVersion : clientPrice > 0 ? 2 : 1;
-  let gateEntry: number | null = null;
+  const binance = binanceSymbol(asset);
+  const usesLiveBinance = Boolean(binance) && !local;
+  const feedVersion = usesGate ? gateFeedVersion : usesLiveBinance ? 2 : 1;
+  let serverEntry: number | null = null;
   const prepare = usesGate ? async () => {
-    gateEntry = await gateTradePrice(asset).catch(() => null);
-    if (gateEntry === null) fail('failed-precondition', 'The Openverse Network price is temporarily unavailable.');
+    serverEntry = await gateTradePrice(asset).catch(() => null);
+    if (serverEntry === null) fail('failed-precondition', 'The Openverse Network price is temporarily unavailable.');
+    now = Date.now();
+  } : usesLiveBinance ? async () => {
+    const live = await liveAssetPrice(binance!);
+    if (live === null) fail('failed-precondition', 'Live market price is temporarily unavailable. Please try again.');
+    serverEntry = Math.round(live * 1e6) / 1e6;
     now = Date.now();
   } : undefined;
   const trade = db.collection('trades').doc();
@@ -348,12 +459,13 @@ async function placeTrade(user: Actor, data: Data) {
     const freeze = walletFreeze(Number(balance.get('available') ?? 0), person.data() ?? {});
     if (freeze.kind === 'amount' && stake > freeze.available) fail('failed-precondition', 'The trade amount exceeds your unfrozen balance.');
     const dueAt = now + 1000 * duration;
-    const entry = usesGate ? gateEntry! : clientPrice > 0 ? Math.round(clientPrice * 1e6) / 1e6 : demoPrice(asset, now);
+    const entry = (usesGate || usesLiveBinance) ? serverEntry! : demoPrice(asset as DemoAsset, now);
     changeFunds(tx, user.uid, balance.data(), -stake, stake);
     tx.create(trade, { uid: user.uid, symbol: asset.symbol, direction, duration, stake, entry, dueAt, createdAt: now, status: 'open', feedVersion, profitPercent: pct });
     ledger(tx, user.uid, 'trade_hold_' + trade.id, 'Trade hold', -stake, stake, now, asset.code + ' trade');
     return { id: trade.id, entry, dueAt, duration, profitPercent: pct, stake, symbol: asset.symbol, direction, createdAt: now };
   }, prepare);
+  lastSettleSweepAt.delete(user.uid);
   const ts = Date.now();
   await bumpSync({ tradesAt: ts, clientsAt: ts }, [user.uid]);
   return result;
@@ -384,10 +496,11 @@ async function settle(id: string, now: number): Promise<string | null> {
     if (usesGate) {
       exit = liveExit;
     } else if (trade.feedVersion === 2) {
-      if (liveExit !== null) exit = liveExit;
-      else if (asset && !isGateAsset(asset)) {
-        const simDelta = (demoPrice(asset, trade.dueAt) - demoPrice(asset, trade.createdAt)) / Math.max(1e-9, demoPrice(asset, trade.createdAt));
-        exit = Math.round(Number(trade.entry) * (1 + simDelta) * 1e6) / 1e6;
+      if (liveExit !== null) {
+        exit = liveExit;
+      } else if (tradeMode === 'auto' && !local && now - Number(trade.dueAt) < 3 * 60 * 1000) {
+        // Wait briefly for live price recovery rather than settling auto trades with synthetic drift.
+        return;
       }
     } else {
       exit = asset && !isGateAsset(asset) && trade.feedVersion === 1 ? demoPrice(asset, trade.dueAt) : null;
@@ -428,18 +541,36 @@ async function settle(id: string, now: number): Promise<string | null> {
   return settledUid;
 }
 async function settleDue(uid?: string) {
-  const now = Date.now();
-  let query: Query = db.collection('trades').where('status', '==', 'open').where('dueAt', '<=', now);
-  if (uid) query = query.where('uid', '==', uid);
-  const due = await query.orderBy('dueAt').limit(uid ? 12 : 50).get();
-  const settledUids: string[] = [];
-  for (const trade of due.docs) {
-    const target = await settle(trade.id, now);
-    if (target) settledUids.push(target);
+  const runSweep = async () => {
+    const now = Date.now();
+    let query: Query = db.collection('trades').where('status', '==', 'open').where('dueAt', '<=', now);
+    if (uid) query = query.where('uid', '==', uid);
+    const due = await query.orderBy('dueAt').limit(uid ? 12 : 50).get();
+    const settledUids: string[] = [];
+    for (const trade of due.docs) {
+      const target = await settle(trade.id, now);
+      if (target) settledUids.push(target);
+    }
+    if (settledUids.length) {
+      await bumpSync({ tradesAt: Date.now(), clientsAt: Date.now() }, settledUids);
+    }
+  };
+  if (!uid) {
+    await runSweep();
+    return;
   }
-  if (settledUids.length) {
-    await bumpSync({ tradesAt: Date.now(), clientsAt: Date.now() }, settledUids);
+  const existing = inflightSettle.get(uid);
+  if (existing) {
+    await existing;
+    return;
   }
+  if (!local && Date.now() - (lastSettleSweepAt.get(uid) ?? 0) < 2000) return;
+  const promise = runSweep().finally(() => {
+    inflightSettle.delete(uid);
+    lastSettleSweepAt.set(uid, Date.now());
+  });
+  inflightSettle.set(uid, promise);
+  await promise;
 }
 
 function cleanBankDetails(raw: unknown): Record<string, string> | null {
@@ -451,6 +582,28 @@ function cleanBankDetails(raw: unknown): Record<string, string> | null {
     if (trimmed) cleaned[key] = trimmed;
   }
   return Object.keys(cleaned).length ? cleaned : null;
+}
+
+function validateServerBankDetails(details: Record<string, string> | null): asserts details is Record<string, string> {
+  if (!details || !details.bank_name || !details.account_holder || (!details.account_number && !details.iban)) {
+    fail('invalid-argument', 'Complete all required bank details before submitting a withdrawal.');
+  }
+  const norm = (value: string) => value.replace(/\s+/g, '').toUpperCase();
+  if (details.country === 'India' && details.ifsc_swift && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(norm(details.ifsc_swift))) {
+    fail('invalid-argument', 'Enter a valid 11-character IFSC code.');
+  }
+  if (details.routing_number && !/^\d{9}$/.test(norm(details.routing_number))) {
+    fail('invalid-argument', 'Enter a valid 9-digit ABA routing number.');
+  }
+  if (details.sort_code && !/^\d{2}-?\d{2}-?\d{2}$/.test(norm(details.sort_code))) {
+    fail('invalid-argument', 'Enter a valid 6-digit UK sort code.');
+  }
+  if (details.bsb_code && !/^\d{6}$/.test(norm(details.bsb_code))) {
+    fail('invalid-argument', 'Enter a valid 6-digit BSB.');
+  }
+  if (details.swift_bic && !/^[A-Z0-9]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(norm(details.swift_bic))) {
+    fail('invalid-argument', 'Enter a valid SWIFT / BIC code.');
+  }
 }
 
 const depositSettingsRef = (uid: string) => db.collection('depositSettings').doc(uid);
@@ -541,12 +694,75 @@ async function askFunding(user: Actor, data: Data) {
   if (kind === 'deposit' && (!referenceNumber || referenceNumber.length > 128 || /[\u0000-\u001f\u007f]/.test(referenceNumber))) {
     fail('invalid-argument', 'Enter a UTR or reference number of up to 128 characters.');
   }
+  if (kind === 'withdrawal') {
+    validateServerBankDetails(bankDetails);
+    if (!withdrawalPin) fail('invalid-argument', 'Enter your Withdrawal PIN.');
+  }
 
-  const parameters = kind === 'deposit' ? [kind, amount, method, referenceNumber] : [kind, amount, method];
+  const normReference = kind === 'deposit' ? referenceNumber.replace(/\s+/g, '').toUpperCase() : '';
+  const depRefLock = normReference ? db.collection('depositReferences').doc(digest(normReference)) : null;
+
+  const prepareWithdrawalPin = kind === 'withdrawal' ? async () => {
+    await assertWriteQuotaAvailable(user.uid);
+    const pinRef = db.collection('pinLimits').doc(user.uid);
+    const outcome = await db.runTransaction(async tx => {
+      const [person, limitDoc] = await Promise.all([tx.get(profile(user.uid)), tx.get(pinRef)]);
+      if (!person.exists) fail('failed-precondition', 'Open the workspace before submitting a request.');
+      if (person.get('frozen')) fail('failed-precondition', 'Account is frozen. Contact support.');
+      if (!person.get('withdrawalEnabled')) fail('failed-precondition', 'Withdrawals are paused for this account.');
+      const nowTs = Date.now();
+      if (Number(limitDoc.get('lockedUntil') || 0) > nowTs) return { status: 'locked' as const };
+      const storedHash = String(person.get('withdrawalPinHash') || '');
+      if (!storedHash) return { status: 'missing' as const };
+      const check = verifyWithdrawalPin(withdrawalPin, storedHash);
+      if (!check.valid) {
+        const windowMs = 15 * 60 * 1000;
+        const updatedAt = Number(limitDoc.get('updatedAt') || 0);
+        const prevAttempts = nowTs - updatedAt > windowMs ? 0 : Number(limitDoc.get('attempts') || 0);
+        const attempts = prevAttempts + 1;
+        const locked = attempts >= 5;
+        tx.set(pinRef, {
+          attempts: locked ? 0 : attempts,
+          lockedUntil: locked ? nowTs + windowMs : 0,
+          updatedAt: nowTs,
+          expireAt: new Date(nowTs + 24 * 60 * 60 * 1000),
+        });
+        return { status: 'invalid' as const, locked };
+      }
+      if (limitDoc.exists) tx.delete(pinRef);
+      if (check.needsUpgrade) tx.update(profile(user.uid), { withdrawalPinHash: hashWithdrawalPin(withdrawalPin) });
+      return { status: 'ok' as const };
+    });
+    if (outcome.status === 'locked') {
+      fail('resource-exhausted', 'Too many incorrect PIN attempts. Try again in 15 minutes or contact support.');
+    }
+    if (outcome.status === 'missing') {
+      fail('failed-precondition', 'Please set a Withdrawal PIN in Settings first.');
+    }
+    if (outcome.status === 'invalid') {
+      fail('permission-denied', outcome.locked ? 'Too many incorrect PIN attempts. Locked for 15 minutes.' : 'Incorrect Withdrawal PIN.');
+    }
+  } : undefined;
+
+  const parameters = kind === 'deposit' ? [kind, amount, method, normReference] : [kind, amount, method, bankDetails];
   const result = await mutate(user, data, 'funding.request', parameters, async tx => {
-    const [person, balance] = await Promise.all([tx.get(profile(user.uid)), tx.get(wallet(user.uid))]);
+    const [person, balance, depLockDoc] = await Promise.all([
+      tx.get(profile(user.uid)),
+      tx.get(wallet(user.uid)),
+      depRefLock ? tx.get(depRefLock) : Promise.resolve(null),
+    ]);
     if (!person.exists) fail('failed-precondition', 'Open the workspace before submitting a request.');
     if (person.get('frozen')) fail('failed-precondition', 'Account is frozen. Contact support.');
+    if (kind === 'deposit' && depLockDoc?.exists) {
+      const prevFundingId = String(depLockDoc.get('fundingId') || '');
+      if (prevFundingId) {
+        const prevFunding = await tx.get(db.collection('funding').doc(prevFundingId));
+        const prevStatus = String(prevFunding.get('status') || '');
+        if (prevFunding.exists && (prevStatus === 'pending' || prevStatus === 'approved')) {
+          fail('already-exists', 'This UTR or reference number has already been submitted.');
+        }
+      }
+    }
     if (kind === 'withdrawal') {
       const freeze = walletFreeze(Number(balance.get('available') ?? 0), person.data() ?? {});
       if (freeze.kind === 'withdrawals') fail('failed-precondition', 'Withdrawals are frozen for this account.');
@@ -554,17 +770,7 @@ async function askFunding(user: Actor, data: Data) {
       const reputationWarning = withdrawalReputationWarning(person.get('reputationScore'));
       if (reputationWarning) fail('failed-precondition', reputationWarning);
       if (freeze.kind === 'amount' && amount > freeze.available) fail('failed-precondition', 'The withdrawal amount exceeds your unfrozen balance.');
-      const enforcedForm = data.withdrawalPin !== undefined || data.bankDetails !== undefined;
-      if (enforcedForm) {
-        const storedHash = String(person.get('withdrawalPinHash') || '');
-        if (!storedHash) fail('failed-precondition', 'Please set a Withdrawal PIN in Settings first.');
-        if (!withdrawalPin || digest(withdrawalPin) !== storedHash) {
-          fail('permission-denied', 'Incorrect Withdrawal PIN.');
-        }
-        if (bankDetails) {
-          tx.update(profile(user.uid), { savedBank: bankDetails });
-        }
-      }
+      tx.update(profile(user.uid), { savedBank: bankDetails });
       changeFunds(tx, user.uid, balance.data(), -amount, amount);
       ledger(tx, user.uid, 'funding_hold_' + ref.id, 'Withdrawal hold', -amount, amount, now, method);
     }
@@ -579,9 +785,10 @@ async function askFunding(user: Actor, data: Data) {
     if (note) docData.note = note;
     if (referenceNumber) docData.referenceNumber = referenceNumber;
     if (bankDetails) docData.details = bankDetails;
+    if (depRefLock) tx.set(depRefLock, { fundingId: ref.id, uid: user.uid, createdAt: now });
     tx.create(ref, docData);
     return { id: ref.id };
-  });
+  }, prepareWithdrawalPin);
   const ts = Date.now();
   await bumpSync({ fundingAt: ts, ...(kind === 'withdrawal' ? { clientsAt: ts } : {}) }, [user.uid]);
   return result;
@@ -849,19 +1056,22 @@ async function updateProfile(user: Actor, data: Data) {
   if (rawPass && rawPass.length < 6) fail('invalid-argument', 'Password must be at least 6 characters.');
   if (rawPin && (rawPin.length < 4 || rawPin.length > 12)) fail('invalid-argument', 'Withdrawal PIN must be 4 to 12 characters.');
 
-  if (rawPass) {
-    await getAuth().updateUser(user.uid, { password: rawPass });
-  }
   const updates: Record<string, unknown> = {};
   if (rawName) {
     updates.name = rawName;
     updates.nameSearch = rawName.toLowerCase();
   }
   if (rawPin) {
-    updates.withdrawalPinHash = digest(rawPin);
+    updates.withdrawalPinHash = hashWithdrawalPin(rawPin);
   }
+  const preparePassword = rawPass ? async () => {
+    await assertWriteQuotaAvailable(user.uid);
+    await getAuth().updateUser(user.uid, { password: rawPass });
+  } : undefined;
+
   const result = await mutate(user, data, 'profile.update', [rawName, Boolean(rawPass), Boolean(rawPin)], async tx => {
     if (Object.keys(updates).length) tx.update(profile(user.uid), updates);
+    if (rawPin) tx.delete(db.collection('pinLimits').doc(user.uid));
     const parts: string[] = [];
     if (rawName) parts.push(`Name changed to ${rawName}`);
     if (rawPass) parts.push('Password updated by client');
@@ -869,8 +1079,8 @@ async function updateProfile(user: Actor, data: Data) {
     if (parts.length) {
       audit(tx, user, user.uid, 'Client profile updated', parts.join(', '), Date.now());
     }
-    return { name: rawName || undefined, pinUpdated: Boolean(rawPin), passwordUpdated: Boolean(rawPass) };
-  });
+    return { ...(rawName ? { name: rawName } : {}), pinUpdated: Boolean(rawPin), passwordUpdated: Boolean(rawPass) };
+  }, preparePassword);
   const ts = Date.now();
   await bumpSync({ clientsAt: ts, auditAt: ts }, [user.uid]);
   return result;
@@ -896,15 +1106,40 @@ async function adminOverview(user: Actor) {
     funding.where('kind', '==', 'deposit').where('status', '==', 'pending').count().get(),
     funding.where('kind', '==', 'withdrawal').where('status', '==', 'pending').count().get(),
   ]);
-  const [recent, pending] = await Promise.all([
+  const computeAssets = user.staff.includes('admin') || user.staff.includes('finance');
+  const [recent, pending, totalClientAssets] = await Promise.all([
     user.staff.includes('admin') ? trades.orderBy('createdAt', 'desc').limit(4).get() : null,
     user.staff.includes('finance') ? funding.where('status', '==', 'pending').orderBy('createdAt', 'desc').limit(4).get() : null,
+    computeAssets ? (async () => {
+      if (user.allClients) {
+        const [agg, staffSnap] = await Promise.all([
+          db.collection('wallets').aggregate({ total: AggregateField.sum('available') }).get(),
+          db.collection('staff').where('active', '==', true).get(),
+        ]);
+        let total = Number(agg.data().total || 0);
+        if (staffSnap.docs.length) {
+          const staffWallets = await getAllDocs(staffSnap.docs.map(d => wallet(d.id)));
+          for (const w of staffWallets) total -= Number(w.get('available') || 0);
+        }
+        return Math.max(0, total);
+      }
+      const [assignedSnap, staffSnap] = await Promise.all([
+        db.collection('profiles').where('assignedTo', '==', user.uid).select().get(),
+        db.collection('staff').where('active', '==', true).get(),
+      ]);
+      const staffIds = new Set(staffSnap.docs.map(d => d.id));
+      const clientUids = assignedSnap.docs.map(d => d.id).filter(id => !staffIds.has(id));
+      if (!clientUids.length) return 0;
+      const walletDocs = await getAllDocs(clientUids.map(wallet));
+      return walletDocs.reduce((sum, doc) => sum + Number(doc.get('available') || 0), 0);
+    })() : Promise.resolve(undefined),
   ]);
   return {
     clients: clientCount.data().count,
     trades: tradeCount.data().count,
     deposits: deposits.data().count,
     withdrawals: withdrawals.data().count,
+    ...(totalClientAssets !== undefined ? { totalClientAssets } : {}),
     invitationCode: staffProfile.get('invitation_code') || '',
     fundedInvitationCode: staffAccount?.get('fundedInvitationCode') || '',
     fundedInvitationVersion: staffAccount?.get('fundedInvitationVersion') ?? 0,
@@ -946,7 +1181,7 @@ async function clientView(user: Actor, data: Data) {
   checkScope(user, state);
   const funds = user.staff.some(role => role !== 'support') ? (await wallet(uid).get()).data() : undefined;
   const activity = await page(own(user.staff.some(role => role !== 'support') ? 'ledger' : 'messages', uid), data, ['client', user.uid, uid]);
-  return { profile: state, wallet: funds ?? null, activity };
+  return { profile: sanitizeProfileForStaff(state), wallet: funds ?? null, activity };
 }
 
 function reportDate(value: unknown) {
@@ -1122,21 +1357,29 @@ async function adminClientUpdate(user: Actor, data: Data) {
     updates.tradeMode = data.tradeMode.toLowerCase();
   }
   if (typeof data.withdrawalPin === 'string' && data.withdrawalPin.trim()) {
-    updates.withdrawalPinHash = digest(data.withdrawalPin.trim());
+    updates.withdrawalPinHash = hashWithdrawalPin(data.withdrawalPin.trim());
   }
   const newPassword = typeof data.password === 'string' && data.password.trim() ? data.password.trim() : '';
   if (newPassword && newPassword.length < 6) fail('invalid-argument', 'Login password must be at least 6 characters.');
   if (!Object.keys(updates).length && !newPassword) fail('invalid-argument', 'No fields to update.');
 
-  if (newPassword) {
-    const targetDoc = (await profile(uid).get()).data();
-    checkScope(user, targetDoc);
+  const preparePassword = newPassword ? async () => {
+    await assertWriteQuotaAvailable(user.uid);
+    const [targetDoc, targetStaff] = await db.getAll(profile(uid), db.collection('staff').doc(uid));
+    if (targetStaff.exists && targetStaff.get('active') === true) {
+      fail('permission-denied', 'Staff accounts cannot be modified through client management.');
+    }
+    checkScope(user, targetDoc.data());
     await getAuth().updateUser(uid, { password: newPassword });
-  }
+  } : undefined;
 
   const result = await mutate(user, data, 'admin.client.update', [uid, updates, Boolean(newPassword)], async tx => {
     await checkStaff(tx, user, 'admin');
-    const current = (await tx.get(profile(uid))).data();
+    const [targetDoc, targetStaff] = await Promise.all([tx.get(profile(uid)), tx.get(db.collection('staff').doc(uid))]);
+    if (targetStaff.exists && targetStaff.get('active') === true) {
+      fail('permission-denied', 'Staff accounts cannot be modified through client management.');
+    }
+    const current = targetDoc.data();
     checkScope(user, current);
     const changes: string[] = [];
     if (updates.name !== undefined && updates.name !== current?.name) {
@@ -1172,10 +1415,11 @@ async function adminClientUpdate(user: Actor, data: Data) {
       changes.push(`Trade mode updated: ${String(current?.tradeMode || 'auto').toUpperCase()} → ${String(updates.tradeMode).toUpperCase()}`);
     }
     if (Object.keys(updates).length) tx.update(profile(uid), updates);
+    if (updates.withdrawalPinHash !== undefined) tx.delete(db.collection('pinLimits').doc(uid));
     const auditReason = changes.length ? changes.join(', ') : 'Profile saved (no field changes)';
     audit(tx, user, uid, 'Profile updated', auditReason, Date.now());
     return { uid };
-  });
+  }, preparePassword);
   const ts = Date.now();
   await bumpSync({ clientsAt: ts, auditAt: ts }, [uid]);
   return result;
@@ -1372,14 +1616,10 @@ async function adminNotificationDelete(user: Actor, data: Data) {
 async function enrichWithProfiles(rows: Data[]) {
   const uids = [...new Set(rows.map(r => String(r.uid || '')).filter(Boolean))];
   if (!uids.length) return rows;
-  const chunks: string[][] = [];
-  for (let i = 0; i < uids.length; i += 10) chunks.push(uids.slice(i, i + 10));
   const profileMap = new Map<string, { name: string; email: string }>();
-  for (const chunk of chunks) {
-    const docs = await Promise.all(chunk.map(uid => db.collection('profiles').doc(uid).get()));
-    for (const doc of docs) {
-      if (doc.exists) profileMap.set(doc.id, { name: String(doc.get('name') || ''), email: String(doc.get('email') || '') });
-    }
+  const docs = await getAllDocs(uids.map(uid => profile(uid)));
+  for (const doc of docs) {
+    if (doc.exists) profileMap.set(doc.id, { name: String(doc.get('name') || ''), email: String(doc.get('email') || '') });
   }
   return rows.map(r => {
     const p = profileMap.get(String(r.uid || ''));
@@ -1393,12 +1633,9 @@ async function enrichAuditRows(rows: Data[]) {
   const actorUids = [...new Set(rows.map(r => String(r.actor || '')).filter(Boolean))];
   const allUids = [...new Set([...clientUids, ...actorUids])];
   const profileMap = new Map<string, { name: string; email: string }>();
-  for (let i = 0; i < allUids.length; i += 10) {
-    const chunk = allUids.slice(i, i + 10);
-    const docs = await Promise.all(chunk.map(uid => db.collection('profiles').doc(uid).get()));
-    for (const doc of docs) {
-      if (doc.exists) profileMap.set(doc.id, { name: String(doc.get('name') || ''), email: String(doc.get('email') || '') });
-    }
+  const docs = await getAllDocs(allUids.map(uid => profile(uid)));
+  for (const doc of docs) {
+    if (doc.exists) profileMap.set(doc.id, { name: String(doc.get('name') || ''), email: String(doc.get('email') || '') });
   }
   const missingActors = actorUids.filter(uid => !profileMap.get(uid)?.name);
   const actorNameMap = new Map<string, string>();
@@ -1407,7 +1644,7 @@ async function enrichAuditRows(rows: Data[]) {
     if (p?.name) actorNameMap.set(uid, p.name);
   }
   if (missingActors.length) {
-    const staffDocs = await Promise.all(missingActors.map(uid => db.collection('staff').doc(uid).get()));
+    const staffDocs = await getAllDocs(missingActors.map(uid => db.collection('staff').doc(uid)));
     const stillMissing: string[] = [];
     for (const doc of staffDocs) {
       const staffName = String(doc.get('name') || doc.get('displayName') || '').trim();
@@ -1438,11 +1675,12 @@ async function enrichAuditRows(rows: Data[]) {
   });
 }
 
-export const workspace = onCall({ region, enforceAppCheck: local ? false : requireAppCheck, maxInstances: 8 }, async request => {
+export const workspace = onCall({ region, enforceAppCheck: local ? false : requireAppCheck, maxInstances: 20 }, async request => {
   const data = record(request.data);
   const op = text(data.op, 64);
   const isAdminOp = op.startsWith('admin.');
   const user = await actor(request, isAdminOp);
+  enforceMemoryRate((isAdminOp ? 'staff:' : 'client:') + user.uid, isAdminOp ? 300 : 120);
   const sessionExpiresAt = isAdminOp ? requireStaffSession(request.auth?.token.auth_time) : 0;
 
   // For client ops, verify the caller is NOT a staff member (belt + suspenders check in addition to upsertProfile guard).
@@ -1557,8 +1795,8 @@ export const workspace = onCall({ region, enforceAppCheck: local ? false : requi
         ? result.rows.filter(row => supportMessageMarker(row)).map(row => supportReadRef(user.uid, String(row.id)))
         : [];
       const [walletDocs, readDocs, numbers] = await Promise.all([
-        Promise.all(uids.map(uid => wallet(uid).get())),
-        unreadCandidates.length ? db.getAll(...unreadCandidates) : [],
+        getAllDocs(uids.map(wallet)),
+        unreadCandidates.length ? getAllDocs(unreadCandidates) : Promise.resolve([]),
         assignClientNumbers(user, result.rows.filter(row => !isClientNumber(row.clientNumber)).map(row => String(row.id))),
       ]);
       const walletMap = new Map(walletDocs.map(doc => [doc.id, doc.data()]));
@@ -1566,8 +1804,10 @@ export const workspace = onCall({ region, enforceAppCheck: local ? false : requi
       result.rows = result.rows.map(row => {
         const uid = String(row.id);
         const marker = chatEnabled ? supportMessageMarker(row) : null;
+        const { withdrawalPinHash, ...safeRow } = row;
         return {
-          ...row,
+          ...safeRow,
+          hasWithdrawalPin: Boolean(withdrawalPinHash),
           clientNumber: numbers.get(uid) ?? row.clientNumber,
           balance: walletMap.get(uid)?.available ?? 0,
           supportUnreadMarker: marker && marker !== readMarkers.get(uid) ? marker : null,

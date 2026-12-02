@@ -6,6 +6,7 @@ import { walletFreeze } from '../../../functions/src/wallet-freeze';
 import { minimumWithdrawalReputation, withdrawalReputationWarning } from '../../../functions/src/withdrawal-reputation';
 import { dateTime, errorMessage, esc, type Home, type Page, type Row } from './view';
 import { coinIcon, tradeCoinIcon } from './coin-icons';
+import { createQrDataUrl } from './qr';
 
 const bi = (paths: string, size = 18) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">${paths}</svg>`;
@@ -626,7 +627,7 @@ export function renderDepositPaymentHtml(home: Home, method: ClientState['deposi
   let qrSrc = isBsc ? settings?.usdtBscQrImage : settings?.upiQrImage;
   if (!qrSrc && address) {
     const payment = isBsc ? address : `upi://pay?${new URLSearchParams({ pa: address, pn: name || 'Qoption', cu: 'INR' })}`;
-    qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(payment)}`;
+    qrSrc = createQrDataUrl(payment);
   }
   if (!qrSrc) return '<p class="deposit-payment-empty">Payment details are unavailable. Contact support for help.</p>';
   return `
@@ -1328,7 +1329,11 @@ export function renderOrderBookHtml(basePrice: number) {
 }
 
 export function downloadCsv(filename: string, headers: string[], rows: string[][]) {
-  const escCsv = (v: string) => `"${String(v ?? '').replaceAll('"', '""')}"`;
+  const escCsv = (v: string) => {
+    const raw = String(v ?? '');
+    const safe = /^[\t\r\n ]*[=+\-@]/.test(raw) && !/^-[0-9]+(?:\.[0-9]+)?$/.test(raw.trim()) ? "'" + raw : raw;
+    return `"${safe.replaceAll('"', '""')}"`;
+  };
   const csv = [headers.map(escCsv).join(','), ...rows.map(r => r.map(escCsv).join(','))].join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   if (exportAndroidCsv(filename, csv)) return;
